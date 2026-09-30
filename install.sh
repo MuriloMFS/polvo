@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OS="$(uname -s)"
+
+mac_bin_dir() {
+  for d in /opt/homebrew/bin /usr/local/bin; do
+    if [[ -d "$d" && -w "$d" ]]; then echo "$d"; return; fi
+  done
+  echo "$HOME/.local/bin"
+}
+
+install_mac() {
+  local APP="$HOME/Applications/Polvo.app" BIN
+  BIN="$(mac_bin_dir)"
+  if [[ "${1:-}" == "--uninstall" ]]; then
+    rm -rf "$APP"
+    for d in /opt/homebrew/bin /usr/local/bin "$HOME/.local/bin"; do
+      [[ -L "$d/polvo" ]] && rm -f "$d/polvo"
+    done
+    echo "Polvo desinstalado (a pasta $DIR e ~/Library/Application Support/Polvo foram mantidas)."
+    return
+  fi
+
+  mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$BIN"
+  cat > "$APP/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Polvo</string>
+  <key>CFBundleDisplayName</key><string>Polvo</string>
+  <key>CFBundleIdentifier</key><string>local.polvo.gitclient</string>
+  <key>CFBundleVersion</key><string>1.0</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleExecutable</key><string>Polvo</string>
+  <key>CFBundleIconFile</key><string>polvo</string>
+  <key>LSUIElement</key><true/>
+</dict>
+</plist>
+EOF
+  cat > "$APP/Contents/MacOS/Polvo" <<EOF
+#!/bin/bash
+export PATH="/opt/homebrew/bin:/usr/local/bin:\$PATH"
+exec python3 "$DIR/polvo.py" --idle-exit 300 "\$@"
+EOF
+  chmod +x "$APP/Contents/MacOS/Polvo" "$DIR/polvo.py"
+
+  if command -v sips >/dev/null && command -v iconutil >/dev/null; then
+    local TMP; TMP="$(mktemp -d)"; local SET="$TMP/polvo.iconset"; mkdir -p "$SET"
+    for s in 16 32 128 256 512; do
+      sips -z "$s" "$s" "$DIR/web/icon.png" --out "$SET/icon_${s}x${s}.png" >/dev/null
+      sips -z $((s * 2)) $((s * 2)) "$DIR/web/icon.png" --out "$SET/icon_${s}x${s}@2x.png" >/dev/null
+    done
+    iconutil -c icns "$SET" -o "$APP/Contents/Resources/polvo.icns" && rm -rf "$TMP"
+  fi
+  touch "$APP"
+  ln -sf "$DIR/polvo.py" "$BIN/polvo"
+
+  echo "Pronto!"
+  echo "  • Abra \"Polvo\" pelo Launchpad/Spotlight (fica em ~/Applications)."
+  echo "  • Ou no Terminal, dentro de um repositório:  polvo"
+  case ":$PATH:" in *":$BIN:"*) ;; *) echo "  (Aviso: $BIN não está no PATH; adicione ao ~/.zshrc: export PATH=\"$BIN:\$PATH\")";; esac
+}
+
+install_linux() {
+  local BIN="$HOME/.local/bin" APPS="$HOME/.local/share/applications" ICONS="$HOME/.local/share/icons/hicolor/scalable/apps"
+  if [[ "${1:-}" == "--uninstall" ]]; then
+    rm -f "$BIN/polvo" "$APPS/polvo.desktop" "$ICONS/polvo.svg"
+    update-desktop-database "$APPS" 2>/dev/null || true
+    echo "Polvo desinstalado (a pasta $DIR e suas configurações em ~/.config/polvo foram mantidas)."
+    return
+  fi
+
+  mkdir -p "$BIN" "$APPS" "$ICONS"
+  chmod +x "$DIR/polvo.py"
+  ln -sf "$DIR/polvo.py" "$BIN/polvo"
+  cp "$DIR/web/icon.svg" "$ICONS/polvo.svg"
+
+  cat > "$APPS/polvo.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Polvo
+GenericName=Cliente Git
+Comment=Cliente Git visual local (estilo GitKraken)
+Exec="$DIR/polvo.py" --idle-exit 300 %f
+Icon=polvo
+Terminal=false
+Categories=Development;RevisionControl;
+Keywords=git;gitkraken;versionamento;
+StartupNotify=true
+StartupWMClass=Polvo
+EOF
+  update-desktop-database "$APPS" 2>/dev/null || true
+
+  echo "Pronto!"
+  echo "  • No terminal, dentro de um repositório:  polvo"
+  echo "  • Ou procure \"Polvo\" no menu de aplicativos."
+  case ":$PATH:" in *":$BIN:"*) ;; *) echo "  (Aviso: $BIN não está no seu PATH; abra um novo terminal ou adicione-o ao ~/.zshrc.)";; esac
+}
+
+if [[ "${1:-}" != "--uninstall" ]]; then
+  command -v git >/dev/null || { echo "Erro: o git não está instalado (no macOS: xcode-select --install)." >&2; exit 1; }
+  command -v python3 >/dev/null || { echo "Erro: o python3 não está instalado." >&2; exit 1; }
+  python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' || { echo "Erro: é preciso Python 3.8 ou mais novo." >&2; exit 1; }
+fi
+
+case "$OS" in
+  Darwin) install_mac "${1:-}" ;;
+  Linux) install_linux "${1:-}" ;;
+  MINGW*|MSYS*|CYGWIN*) echo "No Windows, use install-windows.cmd (clique duas vezes)." ; exit 1 ;;
+  *) echo "Sistema não reconhecido ($OS); tentando como Linux."; install_linux "${1:-}" ;;
+esac
