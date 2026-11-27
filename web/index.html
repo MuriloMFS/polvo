@@ -25,8 +25,14 @@
       <button id="tb-branch" class="tb-select" title="Trocar de branch">
         <small>branch</small><span class="val"><span id="tb-branch-name">—</span><i data-icon="chevron-down"></i></span>
       </button>
+      <button id="tb-account" class="tb-select" title="Conta usada neste repositório" hidden>
+        <small id="tb-account-kind">conta</small><span class="val"><span id="tb-account-name">—</span><i data-icon="chevron-down"></i></span>
+      </button>
     </div>
     <div class="tb-center">
+      <button id="tb-undo" class="tb-btn" title="Desfazer (Ctrl+Z)" disabled><i data-icon="undo"></i><span>Desfazer</span></button>
+      <button id="tb-redo" class="tb-btn" title="Refazer (Ctrl+Shift+Z)" disabled><i data-icon="redo"></i><span>Refazer</span></button>
+      <span class="tb-divider"></span>
       <div class="tb-split">
         <button id="tb-pull" class="tb-btn" title="Pull"><i data-icon="pull"></i><span>Pull</span><b class="badge" id="badge-pull"></b></button>
         <button id="tb-pull-menu" class="tb-caret" title="Opções de pull"><i data-icon="chevron-down"></i></button>
@@ -52,6 +58,7 @@
       <button id="tb-terminal" class="icon-btn" data-icon="terminal" title="Abrir terminal na pasta do repositório"></button>
       <button id="tb-folder" class="icon-btn" data-icon="folder" title="Abrir pasta no gerenciador de arquivos"></button>
       <button id="tb-activity" class="icon-btn" data-icon="activity" title="Log de atividades (comandos git executados)"></button>
+      <button id="tb-accounts" class="icon-btn" data-icon="user" title="Contas (GitHub, GitLab)"></button>
       <button id="tb-settings" class="icon-btn" data-icon="settings" title="Configurações"></button>
     </div>
   </div>
@@ -74,12 +81,13 @@
         <div id="graph-view">
           <div id="graph-header">
             <div class="h-refs">Branch / Tag<span class="col-resize" id="refs-resize"></span></div>
-            <div class="h-graph">Grafo</div>
+            <div class="h-graph">Grafo<span class="col-resize" data-col="graph"></span></div>
             <div class="h-msg">Mensagem do commit</div>
-            <div class="h-author">Autor</div>
-            <div class="h-date">Data</div>
-            <div class="h-sha">SHA</div>
+            <div class="h-author"><span class="col-resize left" data-col="author"></span>Autor</div>
+            <div class="h-date"><span class="col-resize left" data-col="date"></span>Data</div>
+            <div class="h-sha"><span class="col-resize left" data-col="sha"></span>SHA</div>
           </div>
+          <div id="graph-filter" hidden></div>
           <div id="graph-scroll" tabindex="0">
             <div id="graph-inner">
               <div id="rows"></div>

@@ -23,7 +23,68 @@ install_mac() {
     return
   fi
 
-  mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$BIN"
+  mkdir -p "$BIN"
+  if command -v osacompile >/dev/null && [[ -f "$DIR/mac-app.js" ]]; then
+    install_mac_native "$APP"
+  else
+    install_mac_wrapper "$APP"
+  fi
+  touch "$APP"
+  ln -sf "$DIR/polvo.py" "$BIN/polvo"
+  chmod +x "$DIR/polvo.py"
+
+  echo "Pronto!"
+  echo "  • Abra \"Polvo\" pelo Launchpad/Spotlight (fica em ~/Applications). Ele aparece no Dock com o ícone do Polvo."
+  echo "  • Ou no Terminal, dentro de um repositório:  polvo"
+  case ":$PATH:" in *":$BIN:"*) ;; *) echo "  (Aviso: $BIN não está no PATH; adicione ao ~/.zshrc: export PATH=\"$BIN:\$PATH\")";; esac
+}
+
+make_icns() {
+  local OUT="$1"
+  command -v sips >/dev/null && command -v iconutil >/dev/null || return 0
+  local TMP; TMP="$(mktemp -d)"; local SET="$TMP/polvo.iconset"; mkdir -p "$SET"
+  for s in 16 32 128 256 512; do
+    sips -z "$s" "$s" "$DIR/web/icon.png" --out "$SET/icon_${s}x${s}.png" >/dev/null
+    sips -z $((s * 2)) $((s * 2)) "$DIR/web/icon.png" --out "$SET/icon_${s}x${s}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$SET" -o "$OUT"
+  rm -rf "$TMP"
+}
+
+# App nativo: janela própria (WebKit), ícone no Dock e menus do macOS. Compilado do mac-app.js.
+install_mac_native() {
+  local APP="$1" TMP PL="$1/Contents/Info.plist"
+  TMP="$(mktemp -d)"
+  # Grava a pasta do Polvo dentro do script (como string JavaScript, com escape).
+  python3 - "$DIR" "$DIR/mac-app.js" "$TMP/Polvo.js" <<'PY'
+import json, sys
+src = open(sys.argv[2], encoding='utf-8').read()
+open(sys.argv[3], 'w', encoding='utf-8').write(src.replace("'__POLVO_DIR__'", json.dumps(sys.argv[1]), 1))
+PY
+  rm -rf "$APP"
+  osacompile -l JavaScript -s -o "$APP" "$TMP/Polvo.js"
+  rm -rf "$TMP"
+  pbx() { /usr/libexec/PlistBuddy -c "$1" "$PL" >/dev/null 2>&1 || true; }
+  pbx "Set :CFBundleName Polvo"
+  pbx "Add :CFBundleDisplayName string Polvo"
+  pbx "Add :CFBundleIdentifier string local.polvo.gitclient"
+  pbx "Add :CFBundleShortVersionString string 1.0"
+  pbx "Add :CFBundleVersion string 1.0"
+  pbx "Add :NSHighResolutionCapable bool true"
+  pbx "Add :NSAppTransportSecurity dict"
+  pbx "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true"
+  pbx "Delete :CFBundleIconName"
+  pbx "Set :CFBundleIconFile polvo"
+  rm -f "$APP/Contents/Resources/Assets.car" "$APP/Contents/Resources/applet.icns"
+  make_icns "$APP/Contents/Resources/polvo.icns"
+  codesign --force --deep -s - "$APP" >/dev/null 2>&1 || true
+}
+
+# Alternativa sem osacompile: um script que abre a interface no Chrome/Edge em modo app.
+install_mac_wrapper() {
+  local APP="$1"
+  rm -rf "$APP"
+  mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
   cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -46,23 +107,8 @@ EOF
 export PATH="/opt/homebrew/bin:/usr/local/bin:\$PATH"
 exec python3 "$DIR/polvo.py" --idle-exit 300 "\$@"
 EOF
-  chmod +x "$APP/Contents/MacOS/Polvo" "$DIR/polvo.py"
-
-  if command -v sips >/dev/null && command -v iconutil >/dev/null; then
-    local TMP; TMP="$(mktemp -d)"; local SET="$TMP/polvo.iconset"; mkdir -p "$SET"
-    for s in 16 32 128 256 512; do
-      sips -z "$s" "$s" "$DIR/web/icon.png" --out "$SET/icon_${s}x${s}.png" >/dev/null
-      sips -z $((s * 2)) $((s * 2)) "$DIR/web/icon.png" --out "$SET/icon_${s}x${s}@2x.png" >/dev/null
-    done
-    iconutil -c icns "$SET" -o "$APP/Contents/Resources/polvo.icns" && rm -rf "$TMP"
-  fi
-  touch "$APP"
-  ln -sf "$DIR/polvo.py" "$BIN/polvo"
-
-  echo "Pronto!"
-  echo "  • Abra \"Polvo\" pelo Launchpad/Spotlight (fica em ~/Applications)."
-  echo "  • Ou no Terminal, dentro de um repositório:  polvo"
-  case ":$PATH:" in *":$BIN:"*) ;; *) echo "  (Aviso: $BIN não está no PATH; adicione ao ~/.zshrc: export PATH=\"$BIN:\$PATH\")";; esac
+  chmod +x "$APP/Contents/MacOS/Polvo"
+  make_icns "$APP/Contents/Resources/polvo.icns"
 }
 
 install_linux() {

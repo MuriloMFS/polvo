@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import hmac
 import itertools
@@ -12,6 +13,7 @@ import re
 import secrets
 import shlex
 import shutil
+import ssl
 import subprocess
 import sys
 import threading
@@ -22,6 +24,8 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 from urllib.request import urlopen
+import urllib.error
+import urllib.request
 
 APP = 'polvo'
 VERSION = '1.0.0'
@@ -88,10 +92,10 @@ FRIENDLY = [
     ('would be overwritten by', 'Suas alterações locais seriam sobrescritas. Faça commit ou stash antes.'),
     ('Please commit your changes or stash them', 'Faça commit ou stash das suas alterações antes.'),
     ('not fully merged', 'O branch não está totalmente mesclado.'),
-    ('terminal prompts disabled', 'O remoto pediu usuário/senha. Configure um credential helper ou use SSH (veja o README).'),
-    ('could not read Username', 'O remoto pediu usuário/senha. Configure um credential helper ou use SSH (veja o README).'),
-    ('Authentication failed', 'Falha de autenticação no remoto.'),
-    ('Permission denied (publickey', 'Acesso SSH negado: verifique sua chave e o ssh-agent.'),
+    ('terminal prompts disabled', 'O remoto pediu login. Conecte sua conta do GitHub/GitLab em Contas (ícone de pessoa na barra).'),
+    ('could not read Username', 'O remoto pediu login. Conecte sua conta do GitHub/GitLab em Contas (ícone de pessoa na barra).'),
+    ('Authentication failed', 'Falha de autenticação no remoto: o token da conta pode ter expirado ou estar sem permissão.'),
+    ('Permission denied (publickey', 'Acesso SSH negado: sua chave SSH não está cadastrada nesse servidor. Dá para trocar o remoto para HTTPS e usar a conta conectada.'),
     ('Host key verification failed', 'Host SSH desconhecido: conecte uma vez pelo terminal para aceitar a chave do servidor.'),
     ('[rejected]', 'Push rejeitado: o remoto tem commits que você não tem. Faça pull antes (ou use force push).'),
     ('Not possible to fast-forward', 'Não dá para fazer fast-forward: os branches divergiram. Use pull com merge ou rebase.'),
@@ -118,10 +122,16 @@ def summarize(msg):
     return (lines[0] if lines else msg)[:300]
 
 
-def _env(read_only):
+def _env(read_only, literal=True):
     env = dict(os.environ)
     env.update(GIT_TERMINAL_PROMPT='0', GIT_EDITOR='true', GIT_SEQUENCE_EDITOR='true',
-               GIT_MERGE_AUTOEDIT='no', GIT_PAGER='cat', PAGER='cat', GIT_LITERAL_PATHSPECS='1')
+               GIT_MERGE_AUTOEDIT='no', GIT_PAGER='cat', PAGER='cat')
+    # Caminhos vindos da interface são sempre literais. Mas comandos que montam
+    # pathspecs internamente (ex.: `stash -u` roda `git clean -- :/`) quebram com isso.
+    if literal:
+        env['GIT_LITERAL_PATHSPECS'] = '1'
+    else:
+        env.pop('GIT_LITERAL_PATHSPECS', None)
     if read_only:
         env['LC_ALL'] = 'C' if IS_MAC else 'C.UTF-8'
         env.pop('LANGUAGE', None)
@@ -140,14 +150,22 @@ def _tail(s, n=8000):
     return s if len(s) <= n else '…' + s[-n:]
 
 
-def run_git(repo, args, *, stdin=None, check=True, timeout=90, record=False, raw=False):
-    cmd = ['git', '-c', 'core.quotepath=off', '-c', 'color.ui=false', '-c', 'protocol.ext.allow=never', *args]
+def run_git(repo, args, *, stdin=None, check=True, timeout=90, record=False, raw=False, literal=True, env_extra=None,
+            cred_account=None):
+    cmd = ['git', '-c', 'core.quotepath=off', '-c', 'color.ui=false', '-c', 'protocol.ext.allow=never']
     shown = 'git ' + ' '.join(shlex.quote(a) for a in args)
     if isinstance(stdin, str):
         stdin = stdin.encode('utf-8')
-    env = _env(not record)
+    env = _env(not record, literal)
+    if env_extra:
+        env.update(env_extra)
     if args and args[0] in NETWORK_CMDS:
         _add_ssh_env(repo, env)
+        # Contas conectadas: um credential helper só para este comando (o token nunca vai na linha de comando).
+        cfg, cenv = cred_config(repo, args[0], cred_account)
+        cmd += cfg
+        env.update(cenv)
+    cmd += args
     t0 = time.time()
     try:
         p = subprocess.run(cmd, cwd=repo, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -186,10 +204,164 @@ def repo_lock(repo):
         return _LOCKS.setdefault(repo, threading.Lock())
 
 
-def mutate(R, *args, timeout=120, stdin=None):
+def mutate(R, *args, timeout=120, stdin=None, **kw):
     with repo_lock(R):
-        _, out, err = run_git(R, list(args), record=True, timeout=timeout, stdin=stdin)
+        _, out, err = run_git(R, list(args), record=True, timeout=timeout, stdin=stdin, **kw)
     return {'ok': True, 'output': '\n'.join(x for x in (out.strip(), err.strip()) if x)}
+
+
+# ---------------------------------------------------------------- desfazer / refazer
+#
+# Cada ação que move refs é registrada como uma lista de "partes" reversíveis:
+#   move     — HEAD/branch atual foi de `before` para `after` (commit, reset, merge, rebase…)
+#   checkout — HEAD trocou de `from` para `to` ({branch, sha})
+#   branch   — branch criado (create=True) ou excluído (create=False) em `sha`
+#   rename   — branch renomeado de `old` para `new`
+#   tag      — tag criada/excluída (guarda o objeto apontado, inclusive tag anotada)
+# Desfazer aplica as partes ao contrário; refazer, na ordem. Antes de cada passo o
+# estado atual é conferido: se o repositório mudou por fora, a ação é recusada.
+
+UNDO = {}
+_UNDO_LOCK = threading.Lock()
+UNDO_MAX = 50
+
+
+def _ref_target(R, ref):
+    code, out, _ = run_git(R, ['rev-parse', '-q', '--verify', ref], check=False)
+    return out.strip() if code == 0 and out.strip() else None
+
+
+def _head_ref(R):
+    branch = run_git(R, ['symbolic-ref', '--short', '-q', 'HEAD'], check=False)[1].strip() or None
+    return {'branch': branch, 'sha': _ref_target(R, 'HEAD')}
+
+
+def _dirty(R):
+    return bool(git(R, '--no-optional-locks', 'status', '--porcelain', '--untracked-files=no').strip())
+
+
+def _stacks(R):
+    return UNDO.setdefault(R, {'undo': [], 'redo': []})
+
+
+def record_undo(R, label, parts):
+    parts = [x for x in parts if x]
+    if not parts:
+        return
+    with _UNDO_LOCK:
+        st = _stacks(R)
+        st['undo'].append({'label': label, 'parts': parts})
+        del st['undo'][:-UNDO_MAX]
+        st['redo'].clear()
+
+
+def undo_info(R):
+    with _UNDO_LOCK:
+        st = UNDO.get(R) or {'undo': [], 'redo': []}
+        return ({'label': st['undo'][-1]['label']} if st['undo'] else None,
+                {'label': st['redo'][-1]['label']} if st['redo'] else None)
+
+
+class tracked:
+    """Registra no histórico de desfazer o movimento do HEAD causado pelo bloco."""
+
+    def __init__(self, R, label, mode='hard'):
+        self.R, self.label, self.mode = R, label, mode
+
+    def __enter__(self):
+        self.before = _head_ref(self.R)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is None:
+            after = _head_ref(self.R)
+            b0, b1 = self.before, after
+            if b0['sha'] and b1['sha'] and b0['sha'] != b1['sha'] and b0['branch'] == b1['branch']:
+                record_undo(self.R, self.label, [{'k': 'move', 'branch': b0['branch'], 'before': b0['sha'],
+                                                  'after': b1['sha'], 'mode': self.mode}])
+        return False
+
+
+class StaleUndo(GitError):
+    pass
+
+
+def _apply_part(R, part, forward, verb):
+    k = part['k']
+    stale = StaleUndo(f'O repositório mudou desde essa ação (talvez por outro programa); não dá para {verb} com segurança. '
+                      'Ela foi tirada do histórico de desfazer.')
+    if k == 'move':
+        src, dst = (part['before'], part['after']) if forward else (part['after'], part['before'])
+        cur = _head_ref(R)
+        if cur['sha'] != src or cur['branch'] != part['branch']:
+            raise stale
+        if part['mode'] == 'hard' and _dirty(R):
+            raise GitError(f'Há alterações não commitadas. Faça commit ou stash antes de {verb}.')
+        run_git(R, ['reset', '--' + part['mode'], dst, '--'], record=True)
+    elif k == 'checkout':
+        src, dst = (part['from'], part['to']) if forward else (part['to'], part['from'])
+        cur = _head_ref(R)
+        if cur['sha'] != src['sha'] or cur['branch'] != src['branch']:
+            raise stale
+        if dst['branch']:
+            run_git(R, ['checkout', dst['branch'], '--'], record=True)
+        else:
+            run_git(R, ['checkout', '--detach', dst['sha'], '--'], record=True)
+    elif k == 'branch':
+        ref = 'refs/heads/' + part['name']
+        if part['create'] == forward:
+            if _ref_target(R, ref):
+                raise stale
+            run_git(R, ['branch', part['name'], part['sha']], record=True)
+        else:
+            if _ref_target(R, ref) != part['sha']:
+                raise stale
+            if _head_ref(R)['branch'] == part['name']:
+                raise GitError(f'Faça checkout de outro branch antes de {verb} (o branch {part["name"]} está em uso).')
+            run_git(R, ['branch', '-D', part['name']], record=True)
+    elif k == 'rename':
+        old, new = (part['old'], part['new']) if forward else (part['new'], part['old'])
+        if not _ref_target(R, 'refs/heads/' + old) or _ref_target(R, 'refs/heads/' + new):
+            raise stale
+        run_git(R, ['branch', '-m', old, new], record=True)
+    elif k == 'tag':
+        ref = 'refs/tags/' + part['name']
+        if part['create'] == forward:
+            if _ref_target(R, ref):
+                raise stale
+            run_git(R, ['update-ref', ref, part['target'], ''], record=True)
+        else:
+            if _ref_target(R, ref) != part['target']:
+                raise stale
+            run_git(R, ['update-ref', '-d', ref, part['target']], record=True)
+
+
+def _undo_redo(R, redo):
+    verb = 'refazer' if redo else 'desfazer'
+    with repo_lock(R):
+        with _UNDO_LOCK:
+            st = _stacks(R)
+            src, dst = (st['redo'], st['undo']) if redo else (st['undo'], st['redo'])
+            if not src:
+                raise GitError('Nada para ' + verb + '.')
+            entry = src[-1]
+        gd = _GITDIR.get(R) or os.path.join(R, '.git')
+        if repo_operation(gd):
+            raise GitError(f'Há um {repo_operation(gd)} em andamento. Conclua ou aborte antes de {verb}.')
+        parts = entry['parts'] if redo else list(reversed(entry['parts']))
+        try:
+            for part in parts:
+                _apply_part(R, part, redo, verb)
+        except StaleUndo:
+            # Ação vencida: descarta para não travar o resto da pilha.
+            with _UNDO_LOCK:
+                if src and src[-1] is entry:
+                    src.pop()
+            raise
+        with _UNDO_LOCK:
+            src.pop()
+            dst.append(entry)
+    return {'ok': True, 'label': entry['label']}
 
 
 def note_activity(repo, text):
@@ -664,7 +836,16 @@ def api_clone(p):
         raise GitError('Nome de pasta inválido.')
     os.makedirs(parent, exist_ok=True)
     dest = os.path.join(parent, name)
-    run_git(parent, ['clone', '--', url, dest], record=True, timeout=3600)
+    acc = p.get('account') if isinstance(p.get('account'), str) else None
+    run_git(parent, ['clone', '--', url, dest], record=True, timeout=3600, cred_account=acc or '')
+    chosen = find_account(acc) if acc else None
+    if not chosen:
+        cands = accounts_for_host(parse_remote_url(url)[1])
+        chosen = cands[0] if len(cands) == 1 else None
+    if chosen:
+        # Lembra a conta usada e já aplica a identidade de commit dela neste repositório.
+        run_git(dest, ['config', '--local', 'polvo.account', chosen['id']], check=False)
+        apply_identity(dest, chosen)
     add_recent(dest)
     return {'path': dest, 'name': name}
 
@@ -708,12 +889,27 @@ def api_state(p):
         if cur and end:
             op_info['progress'] = f'{cur}/{end}'
     s1, s2 = _sigs(R, st_out, refs_out, head)
+    undo, redo = undo_info(R)
+    identity, account = repo_account_info(R, remotes, head)
     return {
         'path': R, 'name': os.path.basename(R) or R, 'head': head, 'operation': op, 'opInfo': op_info,
         'status': {'staged': staged, 'unstaged': unstaged, 'conflicted': conflicted, 'truncated': truncated},
         'branches': branches, 'remotes': remotes, 'tags': tags, 'stashes': stashes,
-        'statusSig': s1, 'refsSig': s2,
+        'statusSig': s1, 'refsSig': s2, 'undo': undo, 'redo': redo,
+        'identity': identity, 'account': account,
     }
+
+
+def _ref_list(v):
+    if not v:
+        return set()
+    try:
+        lst = json.loads(v) if isinstance(v, str) else v
+    except ValueError:
+        raise GitError('Lista de refs inválida.')
+    if not isinstance(lst, list):
+        raise GitError('Lista de refs inválida.')
+    return {x for x in lst if isinstance(x, str) and x.startswith('refs/') and not x.startswith('refs/-')}
 
 
 @route('GET', 'log')
@@ -721,10 +917,25 @@ def api_log(p):
     R = repo_path(p)
     limit = _int(p.get('limit'), 1000, 1, 200000)
     order = '--topo-order' if p.get('order') == 'topo' else '--date-order'
-    args = ['log', order, f'--max-count={limit + 1}', '--format=' + LOG_FMT, '--branches', '--remotes', '--tags']
-    if head_valid(R):
-        args.append('HEAD')
-    code, out, err = run_git(R, args, check=False, timeout=180)
+    hide, solo = _ref_list(p.get('hide')), _ref_list(p.get('solo'))
+    args = ['log', order, f'--max-count={limit + 1}', '--format=' + LOG_FMT]
+    stdin = None
+    if hide or solo:
+        # Ocultar/solo: lista explícita de refs (via stdin, para não estourar a linha de comando).
+        refs = [r for r in git(R, 'for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags').split()
+                if not r.endswith('/HEAD')]
+        refs = [r for r in refs if r in solo] if solo else [r for r in refs if r not in hide]
+        if not solo and head_valid(R):
+            refs.append('HEAD')
+        if not refs:
+            return {'commits': [], 'truncated': False}
+        args.append('--stdin')
+        stdin = '\n'.join(refs) + '\n'
+    else:
+        args += ['--branches', '--remotes', '--tags']
+        if head_valid(R):
+            args.append('HEAD')
+    code, out, err = run_git(R, args, check=False, timeout=180, stdin=stdin)
     if code != 0:
         if 'does not have any commits' in err or 'bad default revision' in err or 'unknown revision' in err:
             return {'commits': [], 'truncated': False}
@@ -935,6 +1146,526 @@ def api_identity_set(p):
     return {'ok': True}
 
 
+# ---------------------------------------------------------------- contas (GitHub / GitLab)
+#
+# Cada conta é um token pessoal (PAT) de um servidor GitHub ou GitLab. Os dados da conta
+# (usuário, servidor, identidade de commit) ficam em accounts.json; o token fica no Keychain
+# do macOS (fora do macOS, num arquivo com permissão 600). Nos comandos de rede, o git recebe
+# um credential helper por servidor que lê o token do Keychain na hora — o token não passa
+# pela linha de comando, pelo log de atividade nem pela interface.
+
+ACCOUNTS_FILE = os.path.join(CONF_DIR, 'accounts.json')
+TOKENS_FILE = os.path.join(CONF_DIR, 'tokens.json')
+KEYCHAIN_SERVICE = 'Polvo'
+SECURITY = '/usr/bin/security'
+_ACC_LOCK = threading.Lock()
+TOKEN_RE = re.compile(r'^[A-Za-z0-9_\-.~+/=]{8,512}$')
+HOST_RE = re.compile(r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?$')
+SAFE_USER_RE = re.compile(r'[^A-Za-z0-9._-]')
+PROVIDER_NAMES = {'github': 'GitHub', 'gitlab': 'GitLab'}
+_REPO_CACHE = {}
+# Só para os testes automatizados: API falsa (http://127.0.0.1:porta) e tokens em arquivo em vez do Keychain.
+TEST_API = os.environ.get('POLVO_TEST_API_URL', '')
+USE_KEYCHAIN = IS_MAC and os.environ.get('POLVO_TOKEN_STORE') != 'file'
+
+
+def load_accounts():
+    try:
+        with open(ACCOUNTS_FILE, encoding='utf-8') as fh:
+            data = json.load(fh)
+        return [a for a in data if isinstance(a, dict) and a.get('id') and a.get('host')] if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def save_accounts(lst):
+    os.makedirs(CONF_DIR, exist_ok=True)
+    tmp = ACCOUNTS_FILE + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(lst, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, ACCOUNTS_FILE)
+
+
+def find_account(acc_id):
+    return next((a for a in load_accounts() if a['id'] == acc_id), None)
+
+
+def public_account(a):
+    keys = ('id', 'provider', 'host', 'username', 'name', 'avatar', 'webUrl', 'commitName', 'commitEmail', 'emails', 'added')
+    return {k: a.get(k) for k in keys}
+
+
+# --- cofre de tokens
+
+def _tok_file_load():
+    try:
+        with open(TOKENS_FILE, encoding='utf-8') as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _tok_file_save(d):
+    os.makedirs(CONF_DIR, exist_ok=True)
+    tmp = TOKENS_FILE + '.tmp'
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+        json.dump(d, fh)
+    os.replace(tmp, TOKENS_FILE)
+
+
+def token_set(acc_id, token, label):
+    if not TOKEN_RE.match(token or ''):
+        raise GitError('O token tem caracteres inesperados. Copie de novo, sem espaços.')
+    if USE_KEYCHAIN:
+        label = re.sub(r'[^A-Za-z0-9@._: -]', '', label)[:120]
+        # Pelo modo interativo (stdin), o token não aparece na lista de processos.
+        cmd = f'add-generic-password -U -s "{KEYCHAIN_SERVICE}" -a "{acc_id}" -l "{label}" -w "{token}"\n'
+        subprocess.run([SECURITY, '-i'], input=cmd.encode(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        if token_get(acc_id) != token:
+            raise GitError('Não consegui gravar o token no Keychain do macOS.')
+        return
+    with _ACC_LOCK:
+        d = _tok_file_load()
+        d[acc_id] = token
+        _tok_file_save(d)
+
+
+def token_get(acc_id):
+    if USE_KEYCHAIN:
+        try:
+            p = subprocess.run([SECURITY, 'find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', acc_id, '-w'],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return p.stdout.decode().strip() or None if p.returncode == 0 else None
+    return _tok_file_load().get(acc_id)
+
+
+def token_delete(acc_id):
+    if USE_KEYCHAIN:
+        subprocess.run([SECURITY, 'delete-generic-password', '-s', KEYCHAIN_SERVICE, '-a', acc_id],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        return
+    with _ACC_LOCK:
+        d = _tok_file_load()
+        if d.pop(acc_id, None) is not None:
+            _tok_file_save(d)
+
+
+# --- git: credential helper por servidor
+
+def _host_only(host):
+    return host.split(':', 1)[0]
+
+
+def cred_config(repo, cmd, account=None):
+    """-c ... para o git usar o token da conta certa em cada servidor. `account`: '' = sem vínculo
+    (clone), um id = conta escolhida, None = usa a conta vinculada ao repositório (polvo.account)."""
+    accs = load_accounts()
+    if not accs:
+        return [], {}
+    bound = account
+    if bound is None and cmd != 'clone':
+        bound = run_git(repo, ['config', '--get', 'polvo.account'], check=False)[1].strip()
+    by_host = {}
+    for a in accs:
+        by_host.setdefault(a['host'], []).append(a)
+    cfg, env = [], {}
+    for i, (host, lst) in enumerate(sorted(by_host.items())):
+        a = next((x for x in lst if x['id'] == bound), lst[0])
+        user = SAFE_USER_RE.sub('', a.get('username') or '') or 'oauth2'
+        if USE_KEYCHAIN:
+            get_tok = f'{SECURITY} find-generic-password -s {KEYCHAIN_SERVICE} -a {a["id"]} -w 2>/dev/null'
+        else:
+            tok = token_get(a['id'])
+            if not tok:
+                continue
+            env[f'POLVO_CRED_{i}'] = tok
+            get_tok = f'printf %s "$POLVO_CRED_{i}"'
+        helper = ('!f(){ test "$1" = get || exit 0; t=$(' + get_tok + ') || exit 0; '
+                  f'printf "username=%s\\npassword=%s\\n" "{user}" "$t"; }}; f')
+        base = f'https://{host}'
+        cfg += ['-c', f'credential.{base}.helper=', '-c', f'credential.{base}.helper={helper}']
+    return cfg, env
+
+
+def parse_remote_url(url):
+    """(esquema, host, caminho) de uma URL de remoto: https://h/p, ssh://git@h/p ou git@h:p."""
+    url = (url or '').strip()
+    m = re.match(r'^(https?)://(?:[^@/]+@)?([^/]+)/(.+?)/?$', url)
+    if m:
+        return m.group(1), m.group(2).lower(), m.group(3)
+    m = re.match(r'^ssh://(?:[^@/]+@)?([^/:]+)(?::\d+)?/(.+?)/?$', url)
+    if m:
+        return 'ssh', m.group(1).lower(), m.group(2)
+    m = re.match(r'^(?:[^@/]+@)?([^/:]+):(?!/)(.+?)/?$', url)
+    if m and not re.match(r'^[A-Za-z]$', m.group(1)):
+        return 'ssh', m.group(1).lower(), m.group(2)
+    return None, None, None
+
+
+def _known_provider(host):
+    h = _host_only(host)
+    return 'github' if h == 'github.com' else 'gitlab' if h == 'gitlab.com' else None
+
+
+def accounts_for_host(host, accs=None):
+    h = _host_only(host or '')
+    return [a for a in (accs if accs is not None else load_accounts()) if _host_only(a['host']) == h]
+
+
+def repo_account_info(R, remotes, head):
+    """Enriquece os remotos com a conta correspondente e devolve (identidade, conta do repositório)."""
+    cfg = {}
+    for line in run_git(R, ['config', '--get-regexp', r'^(user\.(name|email)|polvo\.account)$'], check=False)[1].splitlines():
+        k, _, v = line.partition(' ')
+        cfg[k.lower()] = v.strip()
+    accs = load_accounts()
+    bound = cfg.get('polvo.account', '')
+    for r in remotes:
+        scheme, host, path = parse_remote_url(r.get('url'))
+        r['host'] = host
+        if not host:
+            continue
+        cands = accounts_for_host(host, accs)
+        acc = next((a for a in cands if a['id'] == bound), cands[0] if cands else None)
+        web_host = acc['host'] if acc else host
+        clean = re.sub(r'\.git$', '', path)
+        r['ssh'] = scheme == 'ssh'
+        r['provider'] = acc['provider'] if acc else _known_provider(host)
+        r['webUrl'] = f'https://{web_host}/{clean}' if r['provider'] else None
+        r['httpsUrl'] = f'https://{web_host}/{path}' if scheme == 'ssh' else None
+        r['account'] = {'id': acc['id'], 'username': acc['username'], 'provider': acc['provider'], 'host': acc['host']} if acc else None
+        r['accounts'] = len(cands)
+    names = [r['name'] for r in remotes]
+    main = None
+    up_remote = (head.get('upstream') or '').split('/', 1)[0] if head.get('upstream') else ''
+    # Prioridade: remoto da conta vinculada ao repositório, upstream do branch, origin, qualquer um com conta.
+    main = next((r for r in remotes if bound and (r.get('account') or {}).get('id') == bound), None)
+    for name in (up_remote, 'origin'):
+        main = main or next((r for r in remotes if r['name'] == name and r.get('account')), None)
+    main = main or next((r for r in remotes if r.get('account')), None)
+    account = None
+    if main:
+        a = find_account(main['account']['id'])
+        if a:
+            account = {**public_account(a), 'remote': main['name'], 'bound': bound == a['id']}
+    return {'name': cfg.get('user.name', ''), 'email': cfg.get('user.email', '')}, account
+
+
+def apply_identity(R, acc):
+    for key, val in (('user.name', acc.get('commitName')), ('user.email', acc.get('commitEmail'))):
+        if val:
+            run_git(R, ['config', '--local', key, val], record=True)
+
+
+# --- API HTTP dos provedores
+
+class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
+    """Segue redirecionamentos só dentro do mesmo servidor (o token não vaza para outro host)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urlparse(newurl).netloc.lower() != urlparse(req.full_url).netloc.lower() or not newurl.startswith('https://'):
+            raise urllib.error.HTTPError(req.full_url, code, 'redirecionamento para outro servidor', headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_SameHostRedirect, urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+
+
+def api_base(provider, host):
+    if TEST_API:
+        return f'{TEST_API.rstrip("/")}/{provider}/{host}'
+    if provider == 'github':
+        return 'https://api.github.com' if host == 'github.com' else f'https://{host}/api/v3'
+    return f'https://{host}/api/v4'
+
+
+def provider_request(provider, host, token, path, method='GET', body=None):
+    url = api_base(provider, host) + path
+    headers = {'Accept': 'application/json', 'User-Agent': f'Polvo/{VERSION}'}
+    if provider == 'github':
+        headers.update({'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'})
+    else:
+        headers['PRIVATE-TOKEN'] = token
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers['Content-Type'] = 'application/json'
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    name = PROVIDER_NAMES.get(provider, provider)
+    try:
+        with _OPENER.open(req, timeout=25) as resp:
+            raw = resp.read(8 * 1024 * 1024)
+            return (json.loads(raw.decode('utf-8')) if raw else None), resp.headers
+    except urllib.error.HTTPError as e:
+        try:
+            info = json.loads(e.read(65536).decode('utf-8', 'replace'))
+            detail = str(info.get('message') or info.get('error_description') or info.get('error') or '')
+        except Exception:
+            detail = ''
+        if e.code == 401:
+            raise GitError(f'{name} recusou o token (inválido, expirado ou revogado).', detail=detail)
+        if e.code == 403:
+            sso = 'SAML' in detail or 'SSO' in detail
+            raise GitError(f'{name} negou acesso: ' + ('autorize o token para a organização (SSO).' if sso
+                                                          else 'o token não tem a permissão necessária.'), detail=detail)
+        if e.code == 404:
+            raise GitError(f'Não encontrei a API do {name} em {host}. Confira o endereço e o tipo de servidor.', detail=detail)
+        raise GitError(f'{name} respondeu com erro HTTP {e.code}.', detail=detail)
+    except urllib.error.URLError as e:
+        reason = e.reason
+        if isinstance(reason, ssl.SSLCertVerificationError) or 'CERTIFICATE_VERIFY_FAILED' in str(reason):
+            raise GitError(f'O certificado HTTPS de {host} não é confiável para o Python.', detail=str(reason))
+        raise GitError(f'Não foi possível conectar a {host}.', detail=str(reason))
+    except (TimeoutError, OSError) as e:
+        raise GitError(f'Não foi possível conectar a {host}.', detail=str(e))
+    except ValueError:
+        raise GitError(f'{host} respondeu algo que não é a API do {name}.')
+
+
+def _fetch_avatar(url):
+    if not url or not url.startswith('https://'):
+        return ''
+    try:
+        req = urllib.request.Request(url, headers={'User-Agent': f'Polvo/{VERSION}'})
+        with urlopen(req, timeout=10) as resp:
+            ctype = (resp.headers.get('Content-Type') or '').split(';')[0].strip()
+            data = resp.read(300 * 1024 + 1)
+        if not ctype.startswith('image/') or len(data) > 300 * 1024 or ctype == 'image/svg+xml':
+            return ''
+        return f'data:{ctype};base64,' + base64.b64encode(data).decode()
+    except Exception:
+        return ''
+
+
+def _profile(provider, host, token):
+    """Valida o token e devolve os dados do usuário dono dele."""
+    u, _ = provider_request(provider, host, token, '/user')
+    if not isinstance(u, dict) or not (u.get('login') or u.get('username')):
+        raise GitError('Resposta inesperada ao buscar o usuário do token.')
+    emails = []
+    if provider == 'github':
+        username = u['login']
+        emails.append(u.get('email') or '')
+        try:
+            lst, _ = provider_request(provider, host, token, '/user/emails')
+            for e in sorted(lst or [], key=lambda e: not e.get('primary')):
+                if e.get('verified'):
+                    emails.append(e.get('email') or '')
+        except GitError:
+            pass
+        noreply = 'users.noreply.github.com' if host == 'github.com' else f'users.noreply.{_host_only(host)}'
+        emails.append(f'{u.get("id")}+{username}@{noreply}')
+        web = u.get('html_url') or f'https://{host}/{username}'
+        avatar = (u.get('avatar_url') or '') + ('&s=96' if '?' in (u.get('avatar_url') or '') else '?s=96')
+    else:
+        username = u['username']
+        emails += [u.get('commit_email') or '', u.get('email') or '', u.get('public_email') or '']
+        emails.append(f'{u.get("id")}-{username}@users.noreply.{_host_only(host)}')
+        web = u.get('web_url') or f'https://{host}/{username}'
+        avatar = u.get('avatar_url') or ''
+    seen, uniq = set(), []
+    for e in emails:
+        e = e.strip()
+        if e and '@' in e and e.lower() not in seen:
+            seen.add(e.lower())
+            uniq.append(e)
+    return {'username': username, 'name': u.get('name') or username, 'emails': uniq, 'webUrl': web, 'avatarUrl': avatar}
+
+
+def _norm_host(raw, provider):
+    h = (raw or '').strip().lower()
+    h = re.sub(r'^https?://', '', h).split('/', 1)[0].rstrip('.')
+    if not h:
+        h = 'github.com' if provider == 'github' else 'gitlab.com'
+    if h == 'www.github.com':
+        h = 'github.com'
+    if not HOST_RE.match(h):
+        raise GitError('Endereço do servidor inválido. Use só o domínio, ex.: gitlab.suaempresa.com')
+    return h
+
+
+@route('GET', 'accounts')
+def api_accounts(p):
+    return {'accounts': [public_account(a) for a in load_accounts()], 'store': 'Keychain' if USE_KEYCHAIN else 'arquivo local'}
+
+
+@route('POST', 'account-add')
+def api_account_add(p):
+    provider = p.get('provider')
+    if provider not in PROVIDER_NAMES:
+        raise GitError('Tipo de conta inválido.')
+    host = _norm_host(p.get('host'), provider)
+    token = (p.get('token') or '').strip()
+    if not token:
+        raise GitError('Cole o token de acesso.')
+    if not TOKEN_RE.match(token):
+        raise GitError('O token tem caracteres inesperados. Copie de novo, sem espaços.')
+    prof = _profile(provider, host, token)
+    with _ACC_LOCK:
+        accs = load_accounts()
+        acc = next((a for a in accs if a['provider'] == provider and a['host'] == host and a['username'] == prof['username']), None)
+        if acc is None:
+            acc = {'id': secrets.token_hex(8), 'provider': provider, 'host': host, 'added': time.time(),
+                   'commitName': prof['name'], 'commitEmail': prof['emails'][0] if prof['emails'] else ''}
+            accs.append(acc)
+            created = True
+        else:
+            created = False
+        acc.update(username=prof['username'], name=prof['name'], emails=prof['emails'], webUrl=prof['webUrl'])
+        if not acc.get('commitEmail') and prof['emails']:
+            acc['commitEmail'] = prof['emails'][0]
+    avatar = _fetch_avatar(prof['avatarUrl'])
+    token_set(acc['id'], token, f'Polvo: {prof["username"]}@{host}')
+    with _ACC_LOCK:
+        accs = [a for a in load_accounts() if a['id'] != acc['id']]
+        if avatar:
+            acc['avatar'] = avatar
+        save_accounts(accs + [acc])
+    _REPO_CACHE.pop(acc['id'], None)
+    return {'account': public_account(acc), 'created': created}
+
+
+@route('POST', 'account-update')
+def api_account_update(p):
+    with _ACC_LOCK:
+        accs = load_accounts()
+        acc = next((a for a in accs if a['id'] == p.get('id')), None)
+        if not acc:
+            raise GitError('Conta não encontrada.')
+        for key in ('commitName', 'commitEmail'):
+            if isinstance(p.get(key), str):
+                val = p[key].strip()
+                if key == 'commitEmail' and val and not re.match(r'^[^@\s<>]+@[^@\s<>]+$', val):
+                    raise GitError('E-mail inválido.')
+                if re.search(r'[<>\n]', val):
+                    raise GitError('Valor inválido.')
+                acc[key] = val
+        save_accounts(accs)
+    return {'account': public_account(acc)}
+
+
+@route('POST', 'account-remove')
+def api_account_remove(p):
+    with _ACC_LOCK:
+        accs = load_accounts()
+        if not any(a['id'] == p.get('id') for a in accs):
+            raise GitError('Conta não encontrada.')
+        save_accounts([a for a in accs if a['id'] != p['id']])
+    token_delete(p['id'])
+    _REPO_CACHE.pop(p['id'], None)
+    return {'ok': True}
+
+
+def _account_token(acc_id):
+    acc = find_account(acc_id)
+    if not acc:
+        raise GitError('Conta não encontrada.')
+    tok = token_get(acc_id)
+    if not tok:
+        raise GitError(f'O token da conta {acc["username"]}@{acc["host"]} sumiu do Keychain. Remova e conecte a conta de novo.')
+    return acc, tok
+
+
+@route('POST', 'account-test')
+def api_account_test(p):
+    acc, tok = _account_token(p.get('id'))
+    prof = _profile(acc['provider'], acc['host'], tok)
+    return {'ok': True, 'username': prof['username']}
+
+
+def _repo_item(provider, r):
+    if provider == 'github':
+        return {'name': r.get('name'), 'fullName': r.get('full_name'), 'description': r.get('description') or '',
+                'private': bool(r.get('private')), 'httpsUrl': r.get('clone_url'), 'sshUrl': r.get('ssh_url'),
+                'webUrl': r.get('html_url'), 'updated': r.get('pushed_at') or r.get('updated_at') or ''}
+    return {'name': r.get('path') or r.get('name'), 'fullName': r.get('path_with_namespace'), 'description': r.get('description') or '',
+            'private': r.get('visibility') != 'public', 'httpsUrl': r.get('http_url_to_repo'), 'sshUrl': r.get('ssh_url_to_repo'),
+            'webUrl': r.get('web_url'), 'updated': r.get('last_activity_at') or ''}
+
+
+@route('GET', 'account-repos')
+def api_account_repos(p):
+    acc, tok = _account_token(p.get('id'))
+    cached = _REPO_CACHE.get(acc['id'])
+    if cached and time.time() - cached[0] < 120 and p.get('refresh') not in ('1', 'true'):
+        return {'repos': cached[1]}
+    if acc['provider'] == 'github':
+        path = '/user/repos?per_page=100&sort=pushed&affiliation=owner,collaborator,organization_member&page={}'
+    else:
+        path = '/projects?membership=true&simple=true&per_page=100&order_by=last_activity_at&archived=false&page={}'
+    repos = []
+    for page in range(1, 11):
+        lst, _ = provider_request(acc['provider'], acc['host'], tok, path.format(page))
+        if not isinstance(lst, list):
+            break
+        repos += [_repo_item(acc['provider'], r) for r in lst if isinstance(r, dict)]
+        if len(lst) < 100:
+            break
+    repos = [r for r in repos if r['httpsUrl']]
+    _REPO_CACHE[acc['id']] = (time.time(), repos)
+    return {'repos': repos}
+
+
+@route('POST', 'account-bind')
+def api_account_bind(p):
+    R = repo_path(p)
+    acc_id = p.get('id') or ''
+    if acc_id:
+        acc = find_account(acc_id)
+        if not acc:
+            raise GitError('Conta não encontrada.')
+        run_git(R, ['config', '--local', 'polvo.account', acc_id], record=True)
+        if p.get('identity'):
+            apply_identity(R, acc)
+    else:
+        run_git(R, ['config', '--local', '--unset', 'polvo.account'], check=False, record=True)
+    return {'ok': True}
+
+
+@route('POST', 'account-identity')
+def api_account_identity(p):
+    R = repo_path(p)
+    acc = find_account(p.get('id'))
+    if not acc:
+        raise GitError('Conta não encontrada.')
+    if not acc.get('commitEmail'):
+        raise GitError('Esta conta ainda não tem e-mail de commit. Defina em Contas.')
+    apply_identity(R, acc)
+    return {'ok': True, 'name': acc.get('commitName'), 'email': acc.get('commitEmail')}
+
+
+@route('POST', 'remote-to-https')
+def api_remote_to_https(p):
+    R = repo_path(p)
+    name = remote_arg(p.get('name') or 'origin')
+    url = _config(R, f'remote.{name}.url')
+    scheme, host, path = parse_remote_url(url)
+    if scheme != 'ssh':
+        raise GitError('Este remoto já não usa SSH.')
+    cands = accounts_for_host(host)
+    web_host = cands[0]['host'] if cands else host
+    new = f'https://{web_host}/{path}'
+    res = mutate(R, 'remote', 'set-url', name, new)
+    push_url = _config(R, f'remote.{name}.pushurl')
+    if push_url and parse_remote_url(push_url)[0] == 'ssh':
+        mutate(R, 'remote', 'set-url', '--push', name, new)
+    res['url'] = new
+    return res
+
+
+@route('POST', 'open-url')
+def api_open_url(p):
+    url = p.get('url') or ''
+    if not re.match(r'^https://[^\s"\'<>]+$', url):
+        raise GitError('Link inválido.')
+    webbrowser.open(url)
+    return {'ok': True}
+
+
 @route('POST', 'stage')
 def api_stage(p):
     R = repo_path(p)
@@ -1007,7 +1738,9 @@ def api_commit_create(p):
     args = ['commit', '-F', '-']
     if p.get('amend'):
         args.append('--amend')
-    return mutate(R, *args, stdin=msg)
+    subject = msg.strip().splitlines()[0][:60]
+    with tracked(R, ('Emendar commit' if p.get('amend') else 'Commit') + f' “{subject}”', mode='soft'):
+        return mutate(R, *args, stdin=msg)
 
 
 def _has_stash(R):
@@ -1020,11 +1753,13 @@ def api_checkout(p):
     kind = p.get('kind') or 'local'
     ref = rev_arg(p.get('ref'))
     message = ''
+    before = _head_ref(R)
+    created = None
     with repo_lock(R):
         stashed = False
         if p.get('autostash'):
             before = _has_stash(R)
-            run_git(R, ['stash', 'push', '-u', '-m', f'polvo: autostash (checkout {ref})'], record=True)
+            run_git(R, ['stash', 'push', '-u', '-m', f'polvo: autostash (checkout {ref})'], record=True, literal=False)
             stashed = _has_stash(R) != before
         try:
             if kind == 'remote':
@@ -1037,6 +1772,7 @@ def api_checkout(p):
                 else:
                     run_git(R, ['checkout', '-b', local, '--track', ref, '--'], record=True)
                     message = f'Branch local "{local}" criado rastreando {ref}.'
+                    created = local
             elif kind == 'commit':
                 run_git(R, ['checkout', '--detach', ref, '--'], record=True)
                 message = f'HEAD destacado em {ref[:12]}.'
@@ -1048,6 +1784,14 @@ def api_checkout(p):
                 code, _, err = run_git(R, ['stash', 'pop'], record=True, check=False)
                 if code != 0:
                     message += ' Atenção: o stash automático não pôde ser reaplicado sem conflitos.'
+    after = _head_ref(R)
+    if after != before and after['sha']:
+        parts = []
+        if created:
+            parts.append({'k': 'branch', 'create': True, 'name': created, 'sha': after['sha']})
+        if before['sha']:
+            parts.append({'k': 'checkout', 'from': before, 'to': after})
+        record_undo(R, f'Checkout de {after["branch"] or after["sha"][:7]}', parts)
     return {'ok': True, 'message': message}
 
 
@@ -1056,16 +1800,28 @@ def api_branch(p):
     R = repo_path(p)
     name = branch_name_arg(R, p.get('name'))
     at = rev_arg(p.get('at') or 'HEAD')
+    before = _head_ref(R)
     if p.get('checkout'):
-        return mutate(R, 'checkout', '-b', name, at, '--')
-    return mutate(R, 'branch', name, at)
+        res = mutate(R, 'checkout', '-b', name, at, '--')
+    else:
+        res = mutate(R, 'branch', name, at)
+    sha = _ref_target(R, 'refs/heads/' + name)
+    parts = [{'k': 'branch', 'create': True, 'name': name, 'sha': sha}]
+    if p.get('checkout') and before['sha']:
+        parts.append({'k': 'checkout', 'from': before, 'to': _head_ref(R)})
+    record_undo(R, f'Criar branch {name}', parts)
+    return res
 
 
 @route('POST', 'branch-delete')
 def api_branch_delete(p):
     R = repo_path(p)
     name = rev_arg(p.get('name'), 'nome de branch')
-    return mutate(R, 'branch', '-D' if p.get('force') else '-d', name)
+    sha = _ref_target(R, 'refs/heads/' + name)
+    res = mutate(R, 'branch', '-D' if p.get('force') else '-d', name)
+    if sha:
+        record_undo(R, f'Excluir branch {name}', [{'k': 'branch', 'create': False, 'name': name, 'sha': sha}])
+    return res
 
 
 @route('POST', 'branch-rename')
@@ -1073,7 +1829,9 @@ def api_branch_rename(p):
     R = repo_path(p)
     old = rev_arg(p.get('old'), 'nome de branch')
     new = branch_name_arg(R, p.get('new'))
-    return mutate(R, 'branch', '-m', old, new)
+    res = mutate(R, 'branch', '-m', old, new)
+    record_undo(R, f'Renomear {old} → {new}', [{'k': 'rename', 'old': old, 'new': new}])
+    return res
 
 
 @route('POST', 'branch-upstream')
@@ -1101,13 +1859,17 @@ def api_merge(p):
         args.append('--ff-only')
     elif p.get('mode') == 'squash':
         args = ['merge', '--squash']
-    return mutate(R, *args, rev_arg(p.get('ref')))
+    ref = rev_arg(p.get('ref'))
+    with tracked(R, f'Merge de {ref}'):
+        return mutate(R, *args, ref)
 
 
 @route('POST', 'rebase')
 def api_rebase(p):
     R = repo_path(p)
-    return mutate(R, 'rebase', rev_arg(p.get('onto')), timeout=300)
+    onto = rev_arg(p.get('onto'))
+    with tracked(R, f'Rebase sobre {onto}'):
+        return mutate(R, 'rebase', onto, timeout=300)
 
 
 def _is_merge(R, sha):
@@ -1118,14 +1880,16 @@ def _is_merge(R, sha):
 def api_cherry_pick(p):
     R = repo_path(p)
     sha = rev_arg(p.get('sha'))
-    return mutate(R, 'cherry-pick', *(['-m', '1'] if _is_merge(R, sha) else []), sha)
+    with tracked(R, f'Cherry-pick de {sha[:7]}'):
+        return mutate(R, 'cherry-pick', *(['-m', '1'] if _is_merge(R, sha) else []), sha)
 
 
 @route('POST', 'revert')
 def api_revert(p):
     R = repo_path(p)
     sha = rev_arg(p.get('sha'))
-    return mutate(R, 'revert', '--no-edit', *(['-m', '1'] if _is_merge(R, sha) else []), sha)
+    with tracked(R, f'Revert de {sha[:7]}'):
+        return mutate(R, 'revert', '--no-edit', *(['-m', '1'] if _is_merge(R, sha) else []), sha)
 
 
 @route('POST', 'reset')
@@ -1134,7 +1898,9 @@ def api_reset(p):
     mode = p.get('mode')
     if mode not in ('soft', 'mixed', 'hard'):
         raise GitError('Modo de reset inválido.')
-    return mutate(R, 'reset', '--' + mode, rev_arg(p.get('sha')), '--')
+    sha = rev_arg(p.get('sha'))
+    with tracked(R, f'Reset {mode} para {sha[:7]}', mode=mode):
+        return mutate(R, 'reset', '--' + mode, sha, '--')
 
 
 @route('POST', 'tag')
@@ -1143,15 +1909,21 @@ def api_tag(p):
     name = tag_name_arg(R, p.get('name'))
     sha = rev_arg(p.get('sha') or 'HEAD')
     msg = (p.get('message') or '').strip()
-    if msg:
-        return mutate(R, 'tag', '-a', name, '-m', msg, sha)
-    return mutate(R, 'tag', name, sha)
+    res = mutate(R, 'tag', '-a', name, '-m', msg, sha) if msg else mutate(R, 'tag', name, sha)
+    record_undo(R, f'Criar tag {name}', [{'k': 'tag', 'create': True, 'name': name,
+                                           'target': _ref_target(R, 'refs/tags/' + name)}])
+    return res
 
 
 @route('POST', 'tag-delete')
 def api_tag_delete(p):
     R = repo_path(p)
-    return mutate(R, 'tag', '-d', rev_arg(p.get('name'), 'nome de tag'))
+    name = rev_arg(p.get('name'), 'nome de tag')
+    target = _ref_target(R, 'refs/tags/' + name)
+    res = mutate(R, 'tag', '-d', name)
+    if target:
+        record_undo(R, f'Excluir tag {name}', [{'k': 'tag', 'create': False, 'name': name, 'target': target}])
+    return res
 
 
 @route('POST', 'tag-push')
@@ -1172,7 +1944,7 @@ def api_stash(p):
         args.append('-u')
     if (p.get('message') or '').strip():
         args += ['-m', p['message'].strip()]
-    return mutate(R, *args)
+    return mutate(R, *args, literal=False)
 
 
 @route('POST', 'stash-op')
@@ -1197,7 +1969,8 @@ def api_fetch(p):
 def api_pull(p):
     R = repo_path(p)
     mode = {'ff': ['--no-rebase'], 'ffonly': ['--ff-only'], 'rebase': ['--rebase']}.get(p.get('mode'), ['--no-rebase'])
-    return mutate(R, 'pull', '--no-edit', *mode, timeout=600)
+    with tracked(R, 'Pull'):
+        return mutate(R, 'pull', '--no-edit', *mode, timeout=600)
 
 
 def _config(R, key):
@@ -1215,12 +1988,22 @@ def api_push(p):
         remote = remote_arg(p['remote'])
         target = rev_arg(p.get('branch') or branch, 'nome de branch')
         up = ['-u'] if p.get('setUpstream') else []
-        return mutate(R, 'push', *up, *force, remote, f'refs/heads/{branch}:refs/heads/{target}', timeout=600)
+        return _with_pr_link(mutate(R, 'push', *up, *force, remote, f'refs/heads/{branch}:refs/heads/{target}', timeout=600))
     remote = _config(R, f'branch.{branch}.remote')
     merge = _config(R, f'branch.{branch}.merge')
     if remote and merge and remote != '.':
-        return mutate(R, 'push', *force, remote, f'refs/heads/{branch}:{merge}', timeout=600)
-    return mutate(R, 'push', *force, timeout=600)
+        return _with_pr_link(mutate(R, 'push', *force, remote, f'refs/heads/{branch}:{merge}', timeout=600))
+    return _with_pr_link(mutate(R, 'push', *force, timeout=600))
+
+
+PR_LINK_RE = re.compile(r'(https://\S+?/(?:-/merge_requests/new\?\S+|pull/new/\S+|merge_requests/\d+|pull/\d+))')
+
+
+def _with_pr_link(res):
+    m = PR_LINK_RE.search(res.get('output') or '')
+    if m:
+        res['prUrl'] = m.group(1)
+    return res
 
 
 @route('POST', 'remote-add')
@@ -1263,11 +2046,38 @@ def api_op(p):
     if action not in ('abort', 'continue', 'skip'):
         raise GitError('Ação inválida.')
     cmd = {'merge': 'merge', 'rebase': 'rebase', 'cherry-pick': 'cherry-pick', 'revert': 'revert', 'am': 'am'}[op]
-    if op == 'merge' and action == 'continue':
-        return mutate(R, 'commit', '--no-edit')
     if action == 'skip' and op not in ('rebase', 'cherry-pick', 'revert', 'am'):
         raise GitError('Não é possível pular nesta operação.')
-    return mutate(R, cmd, '--' + action, timeout=300)
+    gd = _GITDIR.get(R) or os.path.join(R, '.git')
+    if op == 'rebase':
+        # durante o rebase o HEAD fica destacado: o "antes" é o ORIG_HEAD e o branch vem de head-name
+        head_name = (_read(os.path.join(gd, 'rebase-merge', 'head-name')) or
+                     _read(os.path.join(gd, 'rebase-apply', 'head-name'))).strip()
+        before = {'branch': head_name[11:] if head_name.startswith('refs/heads/') else None,
+                  'sha': _ref_target(R, 'ORIG_HEAD')}
+    else:
+        before = _head_ref(R)
+    res = mutate(R, 'commit', '--no-edit') if op == 'merge' and action == 'continue' else \
+        mutate(R, cmd, '--' + action, timeout=300)
+    if action != 'abort' and not repo_operation(gd):
+        after = _head_ref(R)
+        if before['sha'] and after['sha'] and before['sha'] != after['sha'] and before['branch'] == after['branch']:
+            record_undo(R, OP_LABELS.get(op, op), [{'k': 'move', 'branch': before['branch'], 'before': before['sha'],
+                                                   'after': after['sha'], 'mode': 'hard'}])
+    return res
+
+
+OP_LABELS = {'merge': 'Merge', 'rebase': 'Rebase', 'cherry-pick': 'Cherry-pick', 'revert': 'Revert', 'am': 'git am'}
+
+
+@route('POST', 'undo')
+def api_undo(p):
+    return _undo_redo(repo_path(p), redo=False)
+
+
+@route('POST', 'redo')
+def api_redo(p):
+    return _undo_redo(repo_path(p), redo=True)
 
 
 @route('POST', 'resolve')
@@ -1285,6 +2095,231 @@ def api_resolve(p):
             run_git(R, ['add', '--', path], record=True)
         else:
             raise GitError('Opção inválida.')
+    return {'ok': True}
+
+
+# ---------------------------------------------------------------- rebase interativo
+
+REBASE_ACTIONS = ('pick', 'reword', 'squash', 'fixup', 'drop')
+PLAN_MAX = 300
+
+
+def _plan(R, base):
+    if base == 'ROOT':
+        rng = ['HEAD']
+    else:
+        base = rev_arg(base)
+        if run_git(R, ['merge-base', '--is-ancestor', base, 'HEAD'], check=False)[0] != 0:
+            raise GitError('Esse commit não faz parte do histórico do HEAD atual.')
+        rng = [f'{base}..HEAD']
+    out = git(R, 'log', '--reverse', f'--max-count={PLAN_MAX + 1}', '--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%B%x1e',
+              *rng, '--')
+    commits = []
+    for rec in out.split('\x1e'):
+        rec = rec.lstrip('\n')
+        if not rec:
+            continue
+        f = rec.split('\x1f', 5)
+        if len(f) < 6:
+            continue
+        commits.append({'sha': f[0], 'parents': f[1].split(), 'author': f[2], 'email': f[3],
+                        'time': int(f[4] or 0), 'message': f[5].rstrip('\n')})
+    if len(commits) > PLAN_MAX:
+        raise GitError(f'Mais de {PLAN_MAX} commits no intervalo: escolha um commit base mais recente.')
+    return commits
+
+
+@route('GET', 'rebase-plan')
+def api_rebase_plan(p):
+    R = repo_path(p)
+    commits = _plan(R, p.get('base') or '')
+    return {'commits': commits, 'hasMerges': any(len(c['parents']) > 1 for c in commits),
+            'branch': _head_ref(R)['branch']}
+
+
+def _sh_quote(path):
+    return "'" + path.replace('\\', '/').replace("'", "'\\''") + "'"
+
+
+@route('POST', 'rebase-interactive')
+def api_rebase_interactive(p):
+    """Rebase interativo sem editor: o Polvo escreve o "todo" e as mensagens.
+
+    `todo` (opcional) é a nova ordem [{sha, action, message?}]; sem ela, usa a ordem atual
+    aplicando `edits` {sha: {action, message?}}. reword e mensagens de squash viram
+    `exec git commit --amend -F <arquivo>` logo após o commit correspondente.
+    """
+    R = repo_path(p)
+    base = p.get('base') or ''
+    plan = _plan(R, base)
+    if not plan:
+        raise GitError('Não há commits para reorganizar depois desse ponto.')
+    if any(len(c['parents']) > 1 for c in plan):
+        raise GitError('O intervalo tem commits de merge. O rebase interativo do Polvo só funciona com histórico linear.')
+    known = {c['sha']: c for c in plan}
+    if p.get('todo') is not None:
+        todo = p['todo']
+        if not isinstance(todo, list) or sorted(x.get('sha') for x in todo if isinstance(x, dict)) != sorted(known):
+            raise GitError('A lista de commits não confere com o histórico atual. Atualize e tente de novo.')
+    else:
+        edits = p.get('edits') or {}
+        if not isinstance(edits, dict) or not set(edits) <= set(known):
+            raise GitError('Commit desconhecido na edição.')
+        todo = [{'sha': c['sha'], **(edits.get(c['sha']) or {'action': 'pick'})} for c in plan]
+    first = next((x for x in todo if x.get('action') != 'drop'), None)
+    if first is None:
+        raise GitError('Todos os commits seriam descartados. Use reset se for isso mesmo que você quer.')
+    if first.get('action') in ('squash', 'fixup'):
+        raise GitError('O primeiro commit mantido não pode ser squash/fixup: não há commit anterior para juntar.')
+
+    gd = _GITDIR.get(R) or os.path.join(R, '.git')
+    work = os.path.join(gd, 'polvo-rebase')
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    lines = []
+    for i, x in enumerate(todo):
+        action = x.get('action') or 'pick'
+        if action not in REBASE_ACTIONS:
+            raise GitError(f'Ação inválida: {action!r}')
+        sha = rev_arg(x['sha'])
+        lines.append(f'{"pick" if action == "reword" else action} {sha}')
+        msg = x.get('message')
+        if action in ('reword', 'squash') and isinstance(msg, str) and msg.strip():
+            mf = os.path.join(work, f'msg-{i}.txt')
+            with open(mf, 'w', encoding='utf-8', newline='\n') as fh:
+                fh.write(msg.strip() + '\n')
+            lines.append(f'exec git commit --amend --no-verify --allow-empty -F {_sh_quote(mf)}')
+    todo_file = os.path.join(work, 'todo')
+    with open(todo_file, 'w', encoding='utf-8', newline='\n') as fh:
+        fh.write('\n'.join(lines) + '\n')
+    args = ['rebase', '-i', '--autostash', '--no-autosquash', '--root' if base == 'ROOT' else rev_arg(base)]
+    with tracked(R, 'Rebase interativo'):
+        res = mutate(R, *args, timeout=600, env_extra={'GIT_SEQUENCE_EDITOR': 'cp ' + _sh_quote(todo_file)})
+    if not repo_operation(gd):
+        shutil.rmtree(work, ignore_errors=True)
+    return res
+
+
+# ---------------------------------------------------------------- blame
+
+@route('GET', 'blame')
+def api_blame(p):
+    R = repo_path(p)
+    path = path_arg(p.get('path'))
+    rev = p.get('rev') or ''
+    args = ['blame', '--porcelain'] + ([rev_arg(rev)] if rev else []) + ['--', path]
+    out = git(R, *args, timeout=180)
+    if len(out) > MAX_TEXT * 3:
+        raise GitError('Arquivo grande demais para o blame.')
+    commits, lines, cur = {}, [], None
+    it = iter(out.split('\n'))
+    for line in it:
+        if not line:
+            continue
+        if line.startswith('\t'):
+            if '\0' in line:
+                raise GitError('Arquivo binário: não dá para mostrar o blame.')
+            lines.append([cur, line[1:]])
+            continue
+        head = line.split(' ')
+        if len(head[0]) >= 40 and re.fullmatch(r'[0-9a-f]+', head[0]) and len(head) >= 3:
+            cur = head[0]
+            commits.setdefault(cur, {'author': '', 'email': '', 'time': 0, 'summary': ''})
+            continue
+        key, _, val = line.partition(' ')
+        c = commits.get(cur)
+        if c is None:
+            continue
+        if key == 'author':
+            c['author'] = val
+        elif key == 'author-mail':
+            c['email'] = val.strip('<>')
+        elif key == 'author-time':
+            c['time'] = int(val or 0)
+        elif key == 'summary':
+            c['summary'] = val
+    return {'commits': commits, 'lines': lines}
+
+
+# ---------------------------------------------------------------- .gitignore
+
+@route('POST', 'ignore')
+def api_ignore(p):
+    R = repo_path(p)
+    pattern = p.get('pattern')
+    if not isinstance(pattern, str) or not pattern.strip() or re.search(r'[\r\n\0]', pattern):
+        raise GitError('Padrão inválido.')
+    pattern = pattern.strip()
+    full = os.path.join(R, '.gitignore')
+    with repo_lock(R):
+        current = _read(full)
+        if pattern in (l.strip() for l in current.splitlines()):
+            return {'ok': True, 'already': True}
+        with open(full, 'a', encoding='utf-8', newline='') as fh:
+            if current and not current.endswith('\n'):
+                fh.write('\n')
+            fh.write(pattern + '\n')
+    note_activity(R, f'(polvo) adicionado ao .gitignore: {pattern}')
+    return {'ok': True}
+
+
+# ---------------------------------------------------------------- janela / encerrar (barra de menus)
+
+APP_STATE = {'url': None, 'browser': None, 'server': None, 'native': False}
+# Pedidos de "abrir janela" para o app nativo do macOS (Polvo.app), que consulta esta fila.
+APP_EVENTS = deque(maxlen=50)
+MAC_APP = os.path.expanduser('~/Applications/Polvo.app')
+PENDING_FILE = os.path.join(CONF_DIR, 'pending-open')
+
+
+@route('POST', 'window')
+def api_window(p):
+    repo = p.get('repo') if isinstance(p.get('repo'), str) and p.get('repo') else None
+    if APP_STATE['native']:
+        APP_EVENTS.append({'open': repo})
+        return {'ok': True}
+    frag = '#open=' + quote(repo) if repo else ''
+    open_browser(APP_STATE['url'] + frag, APP_STATE['browser'])
+    return {'ok': True}
+
+
+@route('GET', 'app-events')
+def api_app_events(p):
+    out = []
+    try:  # pedido do comando `polvo` feito com o app já aberto
+        with open(PENDING_FILE, encoding='utf-8') as fh:
+            pending = fh.read().strip()
+        os.remove(PENDING_FILE)
+        APP_EVENTS.append({'open': pending or None})
+    except OSError:
+        pass
+    while APP_EVENTS:
+        out.append(APP_EVENTS.popleft())
+    return {'events': out}
+
+
+def native_app_installed():
+    return IS_MAC and os.path.isfile(os.path.join(MAC_APP, 'Contents', 'MacOS', 'applet'))
+
+
+def ask_running_window(port, repo):
+    """Pede a um Polvo já aberto que mostre a janela (no app nativo ou no navegador)."""
+    try:
+        with urlopen(f'http://127.0.0.1:{port}/', timeout=2) as r:
+            tok = re.search(r'polvo-token" content="([^"]+)', r.read().decode()).group(1)
+        req = urllib.request.Request(f'http://127.0.0.1:{port}/api/window', data=json.dumps({'repo': repo}).encode(),
+                                     method='POST', headers={'Content-Type': 'application/json', 'X-Polvo-Token': tok})
+        with urlopen(req, timeout=4) as r:
+            return json.loads(r.read().decode()).get('ok', False)
+    except Exception:
+        return False
+
+
+@route('POST', 'quit')
+def api_quit(p):
+    srv = APP_STATE['server']
+    if srv:
+        threading.Timer(0.3, srv.shutdown).start()
     return {'ok': True}
 
 
@@ -1513,6 +2548,25 @@ def open_browser(url, browser=None):
     webbrowser.open(url)
 
 
+TRAY_SCRIPT = os.path.join(HERE, 'tray-mac.js')
+
+
+def start_tray(url):
+    """Ícone na barra de menus do macOS, feito em JavaScript for Automation (vem com o sistema).
+
+    O token vai por variável de ambiente (não aparece no `ps`). Enquanto o ícone existe ele
+    consulta o servidor, então o --idle-exit não encerra o Polvo: use "Encerrar Polvo" no menu.
+    """
+    if not IS_MAC or not os.path.isfile(TRAY_SCRIPT) or not shutil.which('osascript'):
+        return None
+    env = dict(os.environ, POLVO_URL=url, POLVO_TOKEN=TOKEN, POLVO_ICON=os.path.join(WEB_DIR, 'icon.png'))
+    try:
+        return subprocess.Popen(['osascript', '-l', 'JavaScript', TRAY_SCRIPT], env=env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+
+
 def main():
     ap = argparse.ArgumentParser(prog='polvo', description='Polvo — cliente Git visual local (estilo GitKraken).')
     ap.add_argument('repo', nargs='?', help='repositório para abrir (padrão: pasta atual, se for um repositório)')
@@ -1521,6 +2575,9 @@ def main():
     ap.add_argument('--browser', help='comando do navegador (ex.: "firefox --new-window")')
     ap.add_argument('--idle-exit', type=int, default=0, metavar='SEG',
                     help='encerra o servidor após SEG segundos sem a interface aberta')
+    ap.add_argument('--no-tray', action='store_true', help='não mostra o ícone na barra de menus (macOS)')
+    ap.add_argument('--app-host', action='store_true', help=argparse.SUPPRESS)  # usado pelo Polvo.app (macOS)
+    ap.add_argument('--ready-file', help=argparse.SUPPRESS)
     ap.add_argument('-v', '--verbose', action='store_true', help='mostra as requisições HTTP')
     args = ap.parse_args()
     for stream in (sys.stdout, sys.stderr):
@@ -1536,12 +2593,27 @@ def main():
         print(f'Aviso: {cand} não é um repositório Git; abrindo a tela inicial.', file=sys.stderr)
     frag = '#open=' + quote(repo) if repo else ''
 
+    if args.app_host:
+        return run_app_host(args)
+
     if existing_instance(args.port):
         url = f'http://127.0.0.1:{args.port}/{frag}'
         print(f'Polvo já está rodando em http://127.0.0.1:{args.port}/ — abrindo a janela.')
-        if not args.no_browser:
+        if not args.no_browser and (args.browser or not ask_running_window(args.port, repo)):
             open_browser(url, args.browser)
         return
+
+    if native_app_installed() and not args.no_browser and not args.browser and not os.environ.get('POLVO_BROWSER'):
+        # No macOS com o Polvo.app instalado, o comando `polvo` abre o app (janela própria, ícone no Dock).
+        try:
+            os.makedirs(CONF_DIR, exist_ok=True)
+            with open(PENDING_FILE, 'w', encoding='utf-8') as fh:
+                fh.write(repo or '')
+            subprocess.run(['open', MAC_APP], check=True, timeout=30)
+            print('Abrindo o Polvo.app…')
+            return
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     server = None
     for port in range(args.port, args.port + 30):
@@ -1555,9 +2627,11 @@ def main():
     server.verbose = args.verbose
     server.allowed_hosts = {f'127.0.0.1:{port}', f'localhost:{port}'}
     url = f'http://127.0.0.1:{port}/'
+    APP_STATE.update(url=url, browser=args.browser, server=server)
     print(f'🐙 Polvo {VERSION} rodando em {url}  (Ctrl+C para sair)', flush=True)
     if not args.no_browser:
         threading.Timer(0.25, open_browser, [url + frag, args.browser]).start()
+    tray = None if args.no_tray or args.no_browser else start_tray(url)
 
     if args.idle_exit > 0:
         def watchdog():
@@ -1573,6 +2647,60 @@ def main():
         server.serve_forever()
     except KeyboardInterrupt:
         print('\nAté mais! 🐙')
+    finally:
+        server.server_close()
+        if tray and tray.poll() is None:
+            tray.terminate()
+
+
+def run_app_host(args):
+    """Servidor do Polvo.app: sem navegador e sem ícone próprio (o app cuida da janela e do menu).
+
+    O app passa o token (POLVO_APP_TOKEN) e lê a URL no --ready-file. Quando o app fecha, a
+    entrada padrão chega ao fim e o servidor encerra junto, sem ficar órfão.
+    """
+    global TOKEN
+    tok = os.environ.get('POLVO_APP_TOKEN', '')
+    if re.match(r'^[A-Za-z0-9_-]{32,128}$', tok):
+        TOKEN = tok
+    server = None
+    for port in range(args.port, args.port + 30):
+        try:
+            server = Server(('127.0.0.1', port), Handler)
+            break
+        except OSError:
+            continue
+    if not server:
+        sys.exit('Não encontrei uma porta livre.')
+    server.verbose = args.verbose
+    server.allowed_hosts = {f'127.0.0.1:{port}', f'localhost:{port}'}
+    url = f'http://127.0.0.1:{port}/'
+    APP_STATE.update(url=url, server=server, native=True)
+    try:
+        with open(PENDING_FILE, encoding='utf-8') as fh:
+            pending = fh.read().strip()
+        os.remove(PENDING_FILE)
+        if pending:
+            APP_EVENTS.append({'open': pending})
+    except OSError:
+        pass
+    if args.ready_file:
+        tmp = args.ready_file + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            fh.write(url)
+        os.replace(tmp, args.ready_file)
+    print(f'🐙 Polvo {VERSION} (app) rodando em {url}', flush=True)
+
+    def watch_parent():
+        try:
+            while sys.stdin.buffer.read(1024):
+                pass
+        except (OSError, ValueError):
+            pass
+        server.shutdown()
+    threading.Thread(target=watch_parent, daemon=True).start()
+    try:
+        server.serve_forever()
     finally:
         server.server_close()
 

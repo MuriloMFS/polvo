@@ -19,7 +19,7 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('polvo.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem('polvo.' + k, JSON.stringify(v)); } catch {} },
 };
-const settings = Object.assign({ order: 'date', limit: 1000, pullMode: 'ff', diffView: 'unified', diffCtx: 3 }, store.get('settings', {}));
+const settings = Object.assign({ order: 'date', limit: 1000, pullMode: 'ff', diffView: 'unified', diffCtx: 3, theme: 'dark', fileView: 'path', fileSort: 'path' }, store.get('settings', {}));
 const saveSettings = () => store.set('settings', settings);
 
 const ICONS = {
@@ -38,6 +38,13 @@ const ICONS = {
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  tree: '<rect x="3" y="3" width="7" height="5" rx="1"/><rect x="13" y="10" width="8" height="4" rx="1"/><rect x="13" y="17" width="8" height="4" rx="1"/><path d="M6.5 8v11H13M6.5 12H13"/>',
+  sort: '<path d="M7 4v16"/><path d="m4 17 3 3 3-3"/><path d="M14 5h6l-6 6h6"/><path d="M14 20l3-7 3 7M15 18h4"/>',
+  pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
+  'arrow-right': '<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>',
+  'caret-down': '<path d="m6 9 6 6 6-6"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   minus: '<path d="M5 12h14"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
   trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/>',
@@ -64,6 +71,14 @@ const ICONS = {
   external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   home: '<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
+  redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h3"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  'eye-off': '<path d="M9.9 4.2A10 10 0 0 1 12 4c6.5 0 10 8 10 8a17 17 0 0 1-2.2 3.2"/><path d="M6.6 6.6A17 17 0 0 0 2 12s3.5 8 10 8a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="m2 2 20 20"/>',
+  solo: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/>',
+  blame: '<path d="M4 6h10M4 12h10M4 18h10"/><circle cx="19" cy="6" r="1.5"/><circle cx="19" cy="12" r="1.5"/><circle cx="19" cy="18" r="1.5"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/>',
+  grip: '<circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>',
+  squash: '<path d="m7 4 5 5 5-5"/><path d="m7 20 5-5 5 5"/><path d="M4 12h16"/>',
 };
 function icon(name, size = 16, cls = '') {
   return `<svg class="ic ${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
@@ -142,7 +157,7 @@ const S = {
   selected: null, detailCache: new Map(), diff: null, limit: settings.limit,
   search: { q: '', hits: [], set: null, cur: -1 },
   collapsed: store.get('collapsed', {}), sideFilter: '', drafts: {}, amend: false, opPrefilled: null,
-  vFirst: -1, vLast: -1, refsW: store.get('refsW', 190), drag: null,
+  vFirst: -1, vLast: -1, refsW: store.get('refsW', 190), colW: store.get('colW', {}), drag: null,
 };
 
 function toast(msg, type = 'info', detail = '', ms, actions = []) {
@@ -165,6 +180,15 @@ function toastError(e) {
   if (/Please tell me who you are|empty ident name/i.test(d)) actions.push({ label: 'Configurar nome e e-mail', cls: 'primary', fn: settingsDialog });
   if (/\[rejected\]|fetch first|non-fast-forward/i.test(d) && /push/i.test(e.cmd)) actions.push({ label: 'Fazer pull agora', cls: 'primary', fn: () => doPull() });
   if (/no tracking information|has no upstream/i.test(d)) actions.push({ label: 'Publicar branch (push)', cls: 'primary', fn: () => doPush() });
+  if (/could not read Username|terminal prompts disabled|Authentication failed|HTTP Basic: Access denied|Invalid username or password/i.test(d)) {
+    const host = authHost(d);
+    actions.push({ label: host ? `Conectar conta de ${host}` : 'Conectar conta', cls: 'primary', fn: () => addAccountDialog({ host }) });
+  }
+  if (/Permission denied \(publickey/i.test(d) && S.state) {
+    const r = S.state.remotes.find(x => x.ssh && x.account) || null, any = S.state.remotes.find(x => x.ssh);
+    if (r) actions.push({ label: `Usar HTTPS com @${r.account.username}`, cls: 'primary', fn: () => remoteToHttps(r.name) });
+    else if (any?.host) actions.push({ label: `Conectar conta de ${any.host}`, cls: 'primary', fn: () => addAccountDialog({ host: any.host }) });
+  }
   toast(e.message || String(e), 'err', d, undefined, actions);
 }
 
@@ -355,6 +379,7 @@ async function renderWelcome() {
     ['folder', 'Abrir repositório', 'Uma pasta que já tem Git', openRepoDialog],
     ['download', 'Clonar', 'De GitHub, GitLab, etc.', cloneDialog],
     ['folder-plus', 'Iniciar novo', 'Criar um repositório vazio', initDialog],
+    ['user', 'Contas', 'GitHub e GitLab', accountsDialog],
   ];
   const list = h('div', { class: 'recent-list' }, h('div', { class: 'recent-item muted' }, 'Carregando…'));
   w.innerHTML = '';
@@ -386,7 +411,7 @@ function browseDialog({ title = 'Abrir repositório', okText = 'Abrir', start, p
   const hidden = h('input', { type: 'checkbox' });
   const info = h('span', { class: 'muted' });
   const roots = h('select', { title: 'Unidade / volume', hidden: true, onchange: e => go(e.target.value) });
-  let cur = null, selected = null;
+  let cur = null, selected = null, selectedIsRepo = false;
   const m = openModal({ title, width: 620, content: h('div', null,
     h('div', { class: 'browse-bar' },
       h('button', { class: 'btn', type: 'button', title: 'Pasta pessoal', html: icon('home', 14), onclick: () => go('~') }),
@@ -394,14 +419,18 @@ function browseDialog({ title = 'Abrir repositório', okText = 'Abrir', start, p
       roots, pathInput),
     list,
     h('div', { class: 'browse-foot' }, h('label', { class: 'check' }, hidden, 'Mostrar pastas ocultas'), h('span', { class: 'spacer' }), info)),
-  buttons: [{ label: 'Cancelar', value: null, cls: 'ghost' }, { label: okText, cls: 'primary', onClick: close => close(selected || cur?.path || null) }] });
+  buttons: [{ label: 'Cancelar', value: null, cls: 'ghost' }, { label: okText, cls: 'primary', onClick: close => {
+    if (pickRepo && selected && !selectedIsRepo) return go(selected);
+    if (pickRepo && !selected && !cur?.isRepo) return;
+    close(selected || cur?.path || null);
+  } }] });
   const okBtn = m.foot.lastChild;
   hidden.addEventListener('change', () => go(cur?.path));
   pathInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(pathInput.value); } });
   async function go(p) {
     try {
       const r = await get('browse', { path: p || '~', hidden: hidden.checked ? 1 : 0 });
-      cur = r; selected = null; pathInput.value = r.path; store.set('lastBrowse', r.path);
+      cur = r; selected = null; selectedIsRepo = false; pathInput.value = r.path; store.set('lastBrowse', r.path);
       if (r.roots?.length > 1) {
         roots.hidden = false; roots.innerHTML = '';
         for (const x of r.roots) roots.append(h('option', { value: x }, x));
@@ -411,7 +440,7 @@ function browseDialog({ title = 'Abrir repositório', okText = 'Abrir', start, p
       for (const d of r.dirs) {
         const it = h('div', { class: 'browse-item' + (d.isRepo ? ' repo' : ''), title: d.path },
           h('span', { html: icon(d.isRepo ? 'repo' : 'folder', 15) }), h('span', null, d.name), d.isRepo ? h('span', { class: 'tag-mini' }, 'git') : null);
-        it.addEventListener('click', () => { $$('.browse-item.sel', list).forEach(x => x.classList.remove('sel')); it.classList.add('sel'); selected = d.path; label(); });
+        it.addEventListener('click', () => { $$('.browse-item.sel', list).forEach(x => x.classList.remove('sel')); it.classList.add('sel'); selected = d.path; selectedIsRepo = d.isRepo; label(); });
         it.addEventListener('dblclick', () => { if (pickRepo && d.isRepo) m.close(d.path); else go(d.path); });
         list.append(it);
       }
@@ -421,8 +450,12 @@ function browseDialog({ title = 'Abrir repositório', okText = 'Abrir', start, p
   }
   function label() {
     const target = selected ? baseName(selected) : cur?.name;
-    okBtn.textContent = `${okText}${target ? ` “${target}”` : ''}`;
-    info.textContent = pickRepo ? (cur?.isRepo && !selected ? 'Esta pasta é um repositório Git' : 'Dê dois cliques num repositório para abrir') : '';
+    okBtn.disabled = false;
+    if (pickRepo && selected && !selectedIsRepo) okBtn.textContent = `Entrar na pasta “${target}”`;
+    else if (pickRepo && !selected && !cur?.isRepo) { okBtn.textContent = 'Escolha um repositório'; okBtn.disabled = true; }
+    else okBtn.textContent = `${okText}${target ? ` “${target}”` : ''}`;
+    info.textContent = !pickRepo ? '' : cur?.isRepo && !selected ? 'Esta pasta é um repositório Git'
+      : 'Só pastas com o selo git podem ser abertas. Dê dois cliques numa pasta para entrar nela.';
   }
   go(start || store.get('lastBrowse', '~'));
   return m.done;
@@ -432,16 +465,270 @@ async function openRepoDialog() { const p = await browseDialog(); if (p) openRep
 
 async function cloneDialog() {
   const home = (await get('recent').catch(() => ({}))).home || '~';
+  const accs = await loadAccounts();
+  let pick = {};
+  if (accs.length) {
+    const r = await repoPicker(accs);
+    if (r === null) return;
+    if (r) pick = r;
+  }
   const v = await promptDialog({ title: 'Clonar repositório', width: 540, okText: 'Clonar', fields: [
-    { name: 'url', label: 'URL do repositório', placeholder: 'https://github.com/usuario/projeto.git  ou  git@github.com:usuario/projeto.git', required: true },
+    { name: 'url', label: 'URL do repositório', value: pick.url || '', placeholder: 'https://github.com/usuario/projeto.git  ou  git@github.com:usuario/projeto.git', required: true },
     { name: 'parent', label: 'Salvar dentro da pasta', value: store.get('cloneParent', home), browse: true, required: true },
-    { name: 'name', label: 'Nome da pasta (opcional)', placeholder: 'derivado da URL' }] });
+    { name: 'name', label: 'Nome da pasta (opcional)', value: pick.name || '', placeholder: 'derivado da URL' }] });
   if (!v) return;
   store.set('cloneParent', v.parent);
+  if (pick.account && v.url === pick.url) v.account = pick.account;
   const m = openModal({ title: 'Clonando…', content: h('div', { style: { display: 'flex', gap: '14px', alignItems: 'center' } },
     h('span', { class: 'spinner lg' }), h('div', null, h('div', { style: { wordBreak: 'break-all' } }, v.url), h('div', { class: 'muted sm' }, 'Pode demorar em repositórios grandes.'))) });
   try { const r = await post('clone', v); m.close(); toast(`Clonado em ${r.path}`, 'ok'); await openRepo(r.path); }
   catch (e) { m.close(); toastError(e); }
+}
+
+// ---------------------------------------------------------------- contas (GitHub / GitLab)
+
+const PROVIDER_LABEL = { github: 'GitHub', gitlab: 'GitLab' };
+const ACC_KINDS = [
+  { value: 'github', provider: 'github', host: 'github.com', label: 'GitHub (github.com)' },
+  { value: 'gitlab', provider: 'gitlab', host: 'gitlab.com', label: 'GitLab (gitlab.com)' },
+  { value: 'gitlab-self', provider: 'gitlab', host: '', label: 'GitLab da empresa / próprio servidor' },
+  { value: 'github-ent', provider: 'github', host: '', label: 'GitHub Enterprise Server' },
+];
+S.accounts = [];
+const accLabel = a => (a.host === 'github.com' || a.host === 'gitlab.com' ? PROVIDER_LABEL[a.provider] : `${PROVIDER_LABEL[a.provider]} · ${a.host}`);
+async function loadAccounts() {
+  try { S.accounts = (await get('accounts')).accounts; } catch (e) { toastError(e); }
+  return S.accounts;
+}
+const openUrl = url => post('open-url', { url }).catch(toastError);
+function avatarEl(a) {
+  return a.avatar ? h('img', { class: 'acc-av', src: a.avatar, alt: '' })
+    : h('span', { class: 'acc-av acc-initial' }, (a.name || a.username || '?').trim()[0].toUpperCase());
+}
+function tokenUrl(provider, host) {
+  if (provider === 'github') return `https://${host}/settings/tokens/new?scopes=repo,read:user,user:email&description=Polvo`;
+  return `https://${host}/-/user_settings/personal_access_tokens?name=Polvo&scopes=read_api,write_repository`;
+}
+function authHost(detail) {
+  const m = /(?:for|para) '?https?:\/\/(?:[^@/'\s]+@)?([^/'\s]+)/i.exec(detail || '');
+  if (m) return m[1].toLowerCase();
+  return S.state?.remotes.find(r => r.name === 'origin')?.host || S.state?.remotes[0]?.host || '';
+}
+
+async function accountsDialog() {
+  const list = h('div', { class: 'acc-list' });
+  const m = openModal({ title: 'Contas conectadas', width: 640, content: h('div', null,
+    h('p', { class: 'acc-intro' }, 'Conecte o GitHub e o GitLab (inclusive o da empresa) com um token de acesso pessoal. ' +
+      'O Polvo usa a conta certa em cada push, pull, fetch e clone, de acordo com o servidor do remoto, e guarda o token no Keychain do macOS.'),
+    list),
+    buttons: [{ label: 'Fechar', value: null, cls: 'ghost' }, { label: 'Adicionar conta', cls: 'primary', onClick: async () => { if (await addAccountDialog()) load(); } }] });
+  async function load() {
+    list.innerHTML = '';
+    const accs = await loadAccounts();
+    if (!accs.length) list.append(h('div', { class: 'acc-empty' }, 'Nenhuma conta conectada ainda. Clique em “Adicionar conta”.'));
+    for (const a of accs) {
+      list.append(h('div', { class: 'acc-row' }, avatarEl(a),
+        h('div', { class: 'acc-info' },
+          h('div', { class: 'acc-name' }, a.name || a.username, h('span', { class: 'acc-prov' }, accLabel(a))),
+          h('div', { class: 'acc-sub', title: `${a.commitName} <${a.commitEmail}>` }, `@${a.username} · commits como ${a.commitName || '—'} <${a.commitEmail || 'sem e-mail'}>`)),
+        h('button', { class: 'btn sm ghost', onclick: async () => { if (await editAccountIdentity(a)) load(); } }, 'Identidade'),
+        h('button', { class: 'btn sm ghost', onclick: () => act('Testando a conta…', () => post('account-test', { id: a.id }), { success: x => `Conta funcionando: @${x.username}.` }) }, 'Testar'),
+        h('button', { class: 'btn sm danger-ghost', onclick: async () => { if (await removeAccount(a)) load(); } }, 'Remover')));
+    }
+  }
+  await load();
+  await m.done;
+  if (S.repo) refresh();
+}
+
+function addAccountDialog(preset = {}) {
+  let kind = 'github';
+  if (preset.host) kind = preset.host === 'github.com' ? 'github' : preset.host === 'gitlab.com' ? 'gitlab' : 'gitlab-self';
+  const sel = h('select', null, ACC_KINDS.map(k => h('option', { value: k.value }, k.label))); sel.value = kind;
+  const host = h('input', { type: 'text', placeholder: 'ex.: gitlab.suaempresa.com', spellcheck: 'false', autocomplete: 'off' });
+  if (preset.host && kind.endsWith('-self')) host.value = preset.host;
+  const token = h('input', { type: 'password', placeholder: 'cole o token aqui', spellcheck: 'false', autocomplete: 'off' });
+  const hostField = h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Endereço do servidor'), host);
+  const steps = h('ol', { class: 'acc-steps' });
+  const err = h('div', { class: 'form-err' });
+  const form = h('form', { class: 'form acc-form', onsubmit: e => { e.preventDefault(); submit(); } },
+    h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Tipo de conta'), sel), hostField,
+    h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Token de acesso pessoal'), token, steps), err);
+  const cur = () => ACC_KINDS.find(k => k.value === sel.value);
+  const curHost = () => cur().host || host.value.trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0];
+  function paint() {
+    const k = cur();
+    hostField.hidden = !!k.host;
+    const hst = curHost(), scopes = k.provider === 'github' ? '<code>repo</code>, <code>read:user</code> e <code>user:email</code>' : '<code>read_api</code> e <code>write_repository</code>';
+    steps.innerHTML = '';
+    const link = h('button', { type: 'button', class: 'acc-link', disabled: !hst, onclick: () => hst && openUrl(tokenUrl(k.provider, hst)) },
+      hst ? `Abrir a página de tokens em ${hst}` : 'a página de tokens do servidor');
+    steps.append(h('li', null, link, ' (já vem com as permissões marcadas).'),
+      h('li', { html: `Confira as permissões: ${scopes}. Escolha uma validade.` }),
+      h('li', null, k.provider === 'github' ? 'Clique em “Generate token” e copie o token (começa com ghp_ ou github_pat_).' : 'Clique em “Create token” e copie o token (começa com glpat-).'),
+      h('li', null, 'Cole aqui e clique em Conectar.'));
+  }
+  sel.onchange = paint; host.oninput = paint; paint();
+  const m = openModal({ title: 'Adicionar conta', width: 540, content: form, buttons: [
+    { label: 'Cancelar', value: null, cls: 'ghost' }, { label: 'Conectar', cls: 'primary', onClick: () => submit() }] });
+  async function submit() {
+    const k = cur(), hst = curHost();
+    err.textContent = '';
+    if (!hst) { err.textContent = 'Informe o endereço do servidor.'; host.focus(); return; }
+    if (!token.value.trim()) { err.textContent = 'Cole o token de acesso.'; token.focus(); return; }
+    const btn = m.foot.lastChild; btn.disabled = true; btn.textContent = 'Conectando…';
+    try {
+      const r = await post('account-add', { provider: k.provider, host: hst, token: token.value.trim() });
+      token.value = '';
+      m.close(r.account);
+      await loadAccounts();
+      toast(r.created ? `Conta conectada: @${r.account.username} (${accLabel(r.account)}).` : `Token da conta @${r.account.username} atualizado.`, 'ok');
+      if (r.created && r.account.emails?.length > 1) await editAccountIdentity(r.account, true);
+      if (S.repo) {
+        await refresh();
+        const ssh = S.state.remotes.find(x => x.ssh && x.account?.id === r.account.id);
+        if (ssh) toast(`O remoto ${ssh.name} usa SSH, e o token só vale para HTTPS.`, 'warn', '', 15000,
+          [{ label: 'Trocar para HTTPS', cls: 'primary', fn: () => remoteToHttps(ssh.name) }]);
+      }
+    } catch (e) {
+      btn.disabled = false; btn.textContent = 'Conectar';
+      err.textContent = e.message + (e.detail ? ` (${e.detail})` : '');
+    }
+  }
+  setTimeout(() => (hostField.hidden ? token : host).focus(), 30);
+  return m.done;
+}
+
+async function editAccountIdentity(a, first = false) {
+  const emails = a.emails || [];
+  const opts = [...emails.map(e => ({ value: e, label: e + (/noreply/.test(e) ? '  (privado, não expõe seu e-mail)' : '') })), { value: '', label: 'Outro…' }];
+  const inList = emails.includes(a.commitEmail);
+  const v = await promptDialog({ title: first ? `Identidade de commit — @${a.username}` : `Identidade de commit — ${accLabel(a)}`, width: 540, okText: 'Salvar',
+    message: 'Nome e e-mail que vão nos commits dos repositórios desta conta. O Polvo aplica no repositório (só nele, não no ~/.gitconfig) quando você clona ou quando avisa antes de commitar.',
+    fields: [
+      { name: 'name', label: 'Nome', value: a.commitName || a.name, required: true },
+      { name: 'email', label: 'E-mail', type: 'select', value: inList ? a.commitEmail : '', options: opts },
+      { name: 'other', label: 'Outro e-mail (se escolheu “Outro…”)', value: inList ? '' : a.commitEmail || '' }],
+  });
+  if (!v) return false;
+  const email = v.email || v.other;
+  if (!email) { toast('Escolha ou digite um e-mail.', 'warn'); return false; }
+  try { await post('account-update', { id: a.id, commitName: v.name, commitEmail: email }); await loadAccounts(); toast('Identidade da conta salva.', 'ok'); return true; }
+  catch (e) { toastError(e); return false; }
+}
+
+async function removeAccount(a) {
+  if (!await confirmDialog({ title: 'Remover conta?', danger: true, okText: 'Remover',
+    message: `Remover ${b('@' + a.username)} (${esc(accLabel(a))}) do Polvo? O token sai do Keychain.<br><br><span class="muted">O token continua válido no servidor; se não for mais usá-lo, revogue na página de tokens do ${esc(PROVIDER_LABEL[a.provider])}.</span>` })) return false;
+  try { await post('account-remove', { id: a.id }); await loadAccounts(); toast('Conta removida.', 'ok'); if (S.repo) refresh(); return true; }
+  catch (e) { toastError(e); return false; }
+}
+
+function remoteToHttps(name) {
+  return act('Trocando o remoto para HTTPS…', () => rpost('remote-to-https', { name }), { success: r => `Remoto ${name} agora usa ${r.url}` });
+}
+
+function prLink(remote, branch) {
+  if (!remote?.webUrl || !branch) return null;
+  return remote.provider === 'github' ? `${remote.webUrl}/pull/new/${branch.split('/').map(encodeURIComponent).join('/')}`
+    : `${remote.webUrl}/-/merge_requests/new?merge_request%5Bsource_branch%5D=${encodeURIComponent(branch)}`;
+}
+function prMenuItems(br) {
+  if (!br.upstream) return [];
+  const [rname, ...rest] = br.upstream.split('/');
+  const remote = S.state.remotes.find(r => r.name === rname), url = prLink(remote, rest.join('/'));
+  if (!url) return [];
+  return [{ label: remote.provider === 'gitlab' ? 'Criar merge request no navegador' : 'Criar pull request no navegador', icon: 'external', action: () => openUrl(url) }];
+}
+
+function renderAccountChip() {
+  const st = S.state, chip = $('#tb-account'), acc = st.account;
+  const main = st.remotes.find(r => r.name === 'origin' && r.host) || st.remotes.find(r => r.host);
+  chip.hidden = !main;
+  if (!main) return;
+  const mismatch = acc?.commitEmail && (st.identity?.email || '').toLowerCase() !== acc.commitEmail.toLowerCase();
+  const sshOnly = main.ssh && main.account;
+  chip.classList.toggle('warn', !acc || mismatch || !!sshOnly);
+  $('#tb-account-kind').textContent = acc ? accLabel(acc) : 'conta';
+  $('#tb-account-name').textContent = acc ? '@' + acc.username : 'conectar…';
+  chip.title = !acc ? `Nenhuma conta conectada para ${main.host}`
+    : `${accLabel(acc)} — @${acc.username}` + (mismatch ? `\nAtenção: os commits estão saindo como ${st.identity.email || '(sem e-mail)'}` : '') +
+      (sshOnly ? `\nO remoto ${main.name} usa SSH: o token só vale para HTTPS` : '');
+}
+
+async function accountMenu(e) {
+  const r0 = e.currentTarget.getBoundingClientRect();
+  const st = S.state, acc = st.account;
+  const main = st.remotes.find(r => r.name === (acc?.remote || 'origin') && r.host) || st.remotes.find(r => r.host);
+  if (!main) return;
+  const accs = await loadAccounts();
+  const same = accs.filter(a => a.host.split(':')[0] === main.host);
+  const items = [{ header: acc ? `${accLabel(acc)} — @${acc.username}` : `Sem conta para ${main.host}` }];
+  if (!acc) items.push({ label: `Conectar conta de ${main.host}…`, icon: 'user', action: () => addAccountDialog({ host: main.host }) });
+  if (acc?.commitEmail) {
+    const ok = (st.identity?.email || '').toLowerCase() === acc.commitEmail.toLowerCase();
+    items.push({ label: ok ? `Commits como ${acc.commitEmail}` : `Commitar como ${acc.commitEmail} neste repositório`, icon: ok ? 'check' : 'edit', disabled: ok,
+      action: () => act('Aplicando identidade…', () => rpost('account-identity', { id: acc.id }), { success: x => `Commits deste repositório agora saem como ${x.email}.` }) });
+  }
+  if (same.length > 1) {
+    items.push('-', { header: 'Usar outra conta neste repositório' });
+    for (const a of same) items.push({ label: `@${a.username}`, icon: a.id === acc?.id ? 'check' : null, disabled: a.id === acc?.id,
+      action: () => act('Trocando de conta…', () => rpost('account-bind', { id: a.id, identity: true }), { success: `Este repositório agora usa @${a.username}.` }) });
+  }
+  if (main.ssh && main.httpsUrl) items.push('-', { label: `Trocar ${main.name} para HTTPS${main.account ? ' (o token só vale em HTTPS)' : ''}`, icon: 'lock', action: () => remoteToHttps(main.name) });
+  if (main.webUrl) items.push('-', { label: 'Abrir repositório no navegador', icon: 'external', action: () => openUrl(main.webUrl) });
+  items.push('-', { label: 'Gerenciar contas…', icon: 'user', action: accountsDialog });
+  showMenu(r0.left, r0.bottom + 4, items);
+}
+
+async function identityCheck() {
+  const st = S.state, acc = st.account;
+  if (!acc?.commitEmail) return true;
+  const curEmail = st.identity?.email || '';
+  if (curEmail.toLowerCase() === acc.commitEmail.toLowerCase()) return true;
+  const key = `idok:${S.repo}:${curEmail}:${acc.commitEmail}`;
+  if (store.get(key)) return true;
+  const m = openModal({ title: 'Conferir autor do commit', width: 520, content: h('div', { class: 'confirm-msg', html:
+    `Este repositório usa a conta ${b('@' + acc.username)} (${esc(accLabel(acc))}), mas o commit vai sair como ` +
+    `${b(curEmail || '(sem e-mail)')}.<br><br>Usar ${b(acc.commitEmail)} neste repositório? (Só aqui; o ~/.gitconfig não muda.)` }),
+    buttons: [{ label: 'Cancelar', value: null, cls: 'ghost' }, { label: 'Manter como está', value: 'keep' }, { label: `Usar ${acc.commitEmail}`, value: 'use', cls: 'primary' }] });
+  setTimeout(() => m.foot.lastChild?.focus(), 30);
+  const v = await m.done;
+  if (v === 'keep') { store.set(key, true); return true; }
+  if (v !== 'use') return false;
+  try { await rpost('account-identity', { id: acc.id }); st.identity = { name: acc.commitName, email: acc.commitEmail }; renderAccountChip(); return true; }
+  catch (e) { toastError(e); return false; }
+}
+
+function repoPicker(accs) {
+  const sel = h('select', null, accs.map(a => h('option', { value: a.id }, `${accLabel(a)} — @${a.username}`)));
+  sel.value = store.get('cloneAccount', accs[0].id);
+  if (!accs.some(a => a.id === sel.value)) sel.value = accs[0].id;
+  const q = h('input', { type: 'text', placeholder: 'Buscar repositório…', spellcheck: 'false', autocomplete: 'off' });
+  const list = h('div', { class: 'rp-list' });
+  let repos = [], token = 0;
+  const m = openModal({ title: 'Clonar das minhas contas', width: 640, content: h('div', null, h('div', { class: 'rp-top' }, sel, q), list),
+    buttons: [{ label: 'Cancelar', value: null, cls: 'ghost' }, { label: 'Colar uma URL…', value: false }] });
+  function paint() {
+    const t = q.value.trim().toLowerCase();
+    const shown = repos.filter(r => !t || r.fullName.toLowerCase().includes(t) || r.description.toLowerCase().includes(t)).slice(0, 300);
+    list.innerHTML = '';
+    if (!shown.length) { list.append(h('div', { class: 'rp-msg' }, repos.length ? 'Nada encontrado.' : 'Nenhum repositório nesta conta.')); return; }
+    for (const r of shown) list.append(h('button', { class: 'rp-item', type: 'button', title: r.httpsUrl,
+      onclick: () => { store.set('cloneAccount', sel.value); m.close({ url: r.httpsUrl, name: r.name, account: sel.value }); } },
+      h('b', null, r.fullName), r.private ? h('span', { class: 'rp-lock' }, 'privado') : null,
+      r.description ? h('span', { class: 'rp-desc' }, r.description) : null));
+  }
+  async function load(refreshList) {
+    const my = ++token;
+    list.innerHTML = ''; list.append(h('div', { class: 'rp-msg' }, h('span', { class: 'spinner' }), ' Buscando repositórios…'));
+    try { const r = await get('account-repos', { id: sel.value, refresh: refreshList ? '1' : '' }); if (my !== token) return; repos = r.repos; paint(); }
+    catch (e) { if (my !== token) return; list.innerHTML = ''; list.append(h('div', { class: 'd-error' }, e.message)); }
+  }
+  sel.onchange = () => load(); q.oninput = paint;
+  q.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); list.querySelector('.rp-item')?.click(); } });
+  load(); setTimeout(() => q.focus(), 30);
+  return m.done;
 }
 
 async function initDialog() {
@@ -459,7 +746,7 @@ async function loadRepo() {
   const repo = S.repo;
   setBusy('Carregando repositório…');
   try {
-    const [state, log] = await Promise.all([rget('state'), rget('log', { limit: S.limit, order: settings.order })]);
+    const [state, log] = await Promise.all([rget('state'), rget('log', logParams())]);
     if (repo !== S.repo) return;
     applyData(state, log);
     S.selected = S.hasWip ? 'WIP' : (state.head.sha || S.commits[0]?.sha || null);
@@ -476,10 +763,13 @@ function applyData(state, log) {
   buildRefs(); buildGraph();
 }
 
-let refreshing = null, refreshQueued = false;
+let refreshing = null, refreshQueued = null;
 async function refresh(opts = {}) {
   if (!S.repo || !S.state) return;
-  if (refreshing) { refreshQueued = true; if (opts.forceDiff) refreshQueued = 'diff'; return refreshing; }
+  if (refreshing) {
+    refreshQueued = { log: !!(refreshQueued?.log || opts.log), forceDiff: !!(refreshQueued?.forceDiff || opts.forceDiff) };
+    return refreshing;
+  }
   refreshing = (async () => {
     const repo = S.repo;
     try {
@@ -487,7 +777,7 @@ async function refresh(opts = {}) {
       if (repo !== S.repo || !S.state) return;
       const statusChanged = state.statusSig !== S.state.statusSig;
       const needLog = opts.log || state.refsSig !== S.state.refsSig;
-      const log = needLog ? await rget('log', { limit: S.limit, order: settings.order }) : null;
+      const log = needLog ? await rget('log', logParams()) : null;
       if (repo !== S.repo) return;
       const prevSel = S.selected, prevOp = S.state.operation, prevConf = S.state.status.conflicted.length;
       applyData(state, log);
@@ -501,7 +791,7 @@ async function refresh(opts = {}) {
     } catch (e) { toastError(e); }
     finally {
       refreshing = null;
-      if (refreshQueued) { const d = refreshQueued === 'diff'; refreshQueued = false; refresh({ forceDiff: d }); }
+      if (refreshQueued) { const q = refreshQueued; refreshQueued = null; refresh(q); }
     }
   })();
   return refreshing;
@@ -520,7 +810,11 @@ function renderToolbar() {
   $('#tb-pull').title = hd.upstream ? `Pull de ${hd.upstream}${hd.behind ? ` (${hd.behind} commit(s) novos)` : ''}` : 'Pull (o branch não tem upstream)';
   $('#tb-push').title = hd.upstream ? `Push para ${hd.upstream}${hd.ahead ? ` (${hd.ahead} commit(s) a enviar)` : ''}` : 'Push (publicar o branch)';
   $('#tb-pop').disabled = !st.stashes.length;
+  $('#tb-undo').disabled = !st.undo; $('#tb-redo').disabled = !st.redo;
+  $('#tb-undo').title = st.undo ? `Desfazer: ${st.undo.label} (${MOD}+Z)` : 'Nada para desfazer';
+  $('#tb-redo').title = st.redo ? `Refazer: ${st.redo.label} (${MOD}+Shift+Z)` : 'Nada para refazer';
   $('#tb-stash').disabled = !S.wipCount;
+  renderAccountChip();
   $('#sb-path').textContent = st.path + (hd.upstream ? `   ·   ${hd.branch} → ${hd.upstream}` : '');
   document.title = `${st.name}${hd.branch ? ' (' + hd.branch + ')' : ''} — Polvo`;
 }
@@ -566,7 +860,8 @@ function renderSidebar() {
   if (!collapsed('local')) {
     html += locals.map(br => {
       const ab = (br.ahead ? `<span class="up" title="${br.ahead} commit(s) para enviar">↑${br.ahead}</span>` : '') + (br.behind ? `<span class="down" title="${br.behind} commit(s) para receber">↓${br.behind}</span>` : '');
-      return `<div class="side-item${br.current ? ' current' : ''}" draggable="true" data-kind="local" data-name="${esc(br.name)}" title="${esc(br.name)}${br.upstream ? '  →  ' + esc(br.upstream) : '  (sem upstream)'}">${icon(br.current ? 'check' : 'branch', 13)}<span class="name">${nameHtml(br.name)}</span>${br.gone ? '<span class="gone">upstream sumiu</span>' : ''}<span class="ab">${ab}</span></div>`;
+      const full = 'refs/heads/' + br.name;
+      return `<div class="side-item${br.current ? ' current' : ''}${hiddenCls(full)}" draggable="true" data-kind="local" data-name="${esc(br.name)}" title="${esc(br.name)}${br.upstream ? '  →  ' + esc(br.upstream) : '  (sem upstream)'}">${icon(br.current ? 'check' : 'branch', 13)}<span class="name">${nameHtml(br.name)}</span>${br.gone ? '<span class="gone">upstream sumiu</span>' : ''}<span class="ab">${ab}</span>${eyeHtml(full, br.current)}</div>`;
     }).join('') || `<div class="side-empty">${q ? 'Nada encontrado' : 'Nenhum branch ainda'}</div>`;
   }
 
@@ -578,7 +873,7 @@ function renderSidebar() {
       const bs = r.branches.filter(x => match(r.name + '/' + x.name)).sort((a, c) => natural(a.name, c.name));
       if (q && !bs.length) continue;
       html += `<div class="side-sub${collapsed(key) ? ' collapsed' : ''}" data-toggle="${esc(key)}" data-remote="${esc(r.name)}" title="${esc(r.url || 'remoto removido')}">${icon('chevron-down', 12, 'chev')}${icon('globe', 13)}<span class="name">${esc(r.name)}</span></div>`;
-      if (!collapsed(key)) html += bs.map(x => `<div class="side-item nested" draggable="true" data-kind="remote" data-name="${esc(r.name + '/' + x.name)}" title="${esc(r.name + '/' + x.name)}">${icon('branch', 13)}<span class="name">${nameHtml(x.name)}</span></div>`).join('')
+      if (!collapsed(key)) html += bs.map(x => { const full = 'refs/remotes/' + r.name + '/' + x.name; return `<div class="side-item nested${hiddenCls(full)}" draggable="true" data-kind="remote" data-name="${esc(r.name + '/' + x.name)}" title="${esc(r.name + '/' + x.name)}">${icon('branch', 13)}<span class="name">${nameHtml(x.name)}</span>${eyeHtml(full)}</div>`; }).join('')
         || (r.branches.length ? '' : '<div class="side-empty" style="padding-left:42px">sem branches (faça fetch)</div>');
     }
   }
@@ -586,7 +881,7 @@ function renderSidebar() {
   const tags = st.tags.filter(t => match(t.name)).sort((a, c) => natural(c.name, a.name));
   if (!('tags' in S.collapsed) && st.tags.length > 40) S.collapsed.tags = true;
   html += head('tags', 'tag', 'Tags', st.tags.length);
-  if (!collapsed('tags')) html += tags.map(t => `<div class="side-item" data-kind="tag" data-name="${esc(t.name)}" title="${esc(t.name)}${t.annotated ? ' (anotada)' : ''}">${icon('tag', 13)}<span class="name">${esc(t.name)}</span></div>`).join('') || `<div class="side-empty">${q ? 'Nada encontrado' : 'Nenhuma tag'}</div>`;
+  if (!collapsed('tags')) html += tags.map(t => `<div class="side-item${hiddenCls('refs/tags/' + t.name)}" data-kind="tag" data-name="${esc(t.name)}" title="${esc(t.name)}${t.annotated ? ' (anotada)' : ''}">${icon('tag', 13)}<span class="name">${esc(t.name)}</span>${eyeHtml('refs/tags/' + t.name)}</div>`).join('') || `<div class="side-empty">${q ? 'Nada encontrado' : 'Nenhuma tag'}</div>`;
 
   const stashes = st.stashes.filter(s => match(s.message));
   html += head('stash', 'stash', 'Stashes', st.stashes.length);
@@ -607,6 +902,8 @@ function sideTarget(it) {
 function initSidebar() {
   const list = $('#side-list');
   list.addEventListener('click', e => {
+    const eye = e.target.closest('[data-eye]');
+    if (eye) { e.stopPropagation(); toggleHidden(eye.dataset.eye); return; }
     const a = e.target.closest('[data-act]');
     if (a) { e.stopPropagation(); if (a.dataset.act === 'add-remote') addRemoteDialog(); return; }
     const tg = e.target.closest('[data-toggle]');
@@ -652,7 +949,11 @@ function initSidebar() {
 
 function buildRefs() {
   const st = S.state, m = new Map();
-  const add = (sha, r) => { let l = m.get(sha); if (!l) m.set(sha, (l = [])); l.push(r); };
+  const f = graphFilter(), hid = f.solo.length ? null : new Set(f.hide);
+  const add = (sha, r) => {
+    if (hid?.has(refFull(r.type, r.name))) return;
+    let l = m.get(sha); if (!l) m.set(sha, (l = [])); l.push(r);
+  };
   for (const x of st.branches) add(x.sha, { type: 'local', name: x.name, current: x.current, upstream: x.upstream });
   for (const r of st.remotes) for (const x of r.branches) add(x.sha, { type: 'remote', name: `${r.name}/${x.name}` });
   if (st.head.detached && st.head.sha) add(st.head.sha, { type: 'head', name: 'HEAD' });
@@ -721,12 +1022,20 @@ function layout(commits) {
   return { rows, maxCols };
 }
 
-const graphWidth = () => Math.min(GPAD * 2 + S.maxCols * LANE_W, MAX_GRAPH_W);
+const autoGraphWidth = () => Math.min(GPAD * 2 + S.maxCols * LANE_W, MAX_GRAPH_W);
+const graphWidth = () => S.colW.graph || autoGraphWidth();
+// Larguras das colunas do grafo (arrastáveis no cabeçalho; duplo clique na divisória volta ao padrão).
+const COL_LIMITS = { refs: [60, 600], graph: [24, 900], author: [50, 400], date: [60, 300], sha: [40, 200] };
+function applyColWidths() {
+  const v = $('#graph-view'); if (!v) return;
+  v.style.setProperty('--refs-w', S.refsW + 'px');
+  v.style.setProperty('--graph-w', graphWidth() + 'px');
+  for (const k of ['author', 'date', 'sha']) { if (S.colW[k]) v.style.setProperty(`--${k}-w`, S.colW[k] + 'px'); else v.style.removeProperty(`--${k}-w`); }
+}
 
 function renderGraph() {
   const view = $('#graph-view');
-  view.style.setProperty('--graph-w', graphWidth() + 'px');
-  view.style.setProperty('--refs-w', S.refsW + 'px');
+  applyColWidths();
   const n = S.commits.length;
   $('#graph-inner').style.height = (n * ROW_H + (S.log?.truncated ? 50 : 0)) + 'px';
   const more = $('#graph-more');
@@ -739,9 +1048,24 @@ function renderGraph() {
   const empty = $('#graph-empty');
   empty.hidden = n > 0;
   if (!n) empty.innerHTML = '<img src="/icon.svg" alt=""><div>Nenhum commit ainda.</div><div class="sm">Crie ou altere arquivos na pasta do repositório: eles vão aparecer aqui como <b>WIP</b>, prontos para o primeiro commit.</div>';
+  renderGraphFilter();
   S.vFirst = -1; renderRows();
 }
 function rerenderRows() { S.vFirst = -1; renderRows(); }
+// Só troca a classe de seleção, sem recriar as linhas: recriar no 1º clique impedia o duplo clique.
+function markSelected() { $$('#rows .row').forEach(r => r.classList.toggle('sel', S.commits[+r.dataset.i]?.sha === S.selected)); }
+
+function renderGraphFilter() {
+  const el = $('#graph-filter'), f = graphFilter();
+  const label = full => full.replace(/^refs\/(heads|remotes|tags)\//, '');
+  if (f.solo.length) {
+    el.hidden = false;
+    el.innerHTML = `${icon('solo', 14)}<span>Modo solo: mostrando só <b>${f.solo.map(x => esc(label(x))).join('</b>, <b>')}</b></span><button class="btn xs" data-gf="clear">Sair do solo</button>`;
+  } else if (f.hide.length) {
+    el.hidden = false;
+    el.innerHTML = `${icon('eye-off', 14)}<span>${f.hide.length} ref${f.hide.length > 1 ? 's' : ''} oculta${f.hide.length > 1 ? 's' : ''} no grafo</span><button class="btn xs" data-gf="clear">Mostrar tudo</button>`;
+  } else el.hidden = true;
+}
 
 function renderRows() {
   const sc = $('#graph-scroll');
@@ -794,6 +1118,7 @@ function rowHtml(i) {
   if (list) {
     refs = pillHtml(list[0], color);
     if (list.length > 1) refs += `<span class="more" data-more="${c.sha}" title="${esc(list.slice(1).map(x => x.name).join('\n'))}">+${list.length - 1}</span>`;
+    refs += '<span class="ref-line"></span>';
   }
   const msg = c.wip ? wipMsgHtml() : esc(c.subject);
   return `<div class="${cls.join(' ')}" data-i="${i}" style="top:${i * ROW_H}px;--lc:${color}">` +
@@ -803,7 +1128,7 @@ function rowHtml(i) {
     `<div class="c-sha">${c.wip ? '' : c.sha.slice(0, 7)}</div></div>`;
 }
 
-let bgColor = '#1c1f25';
+let bgColor = '#1c1f25', headRing = '#ffffff';
 function drawGraph(first, last) {
   const cv = $('#graph-canvas'), w = graphWidth(), hgt = Math.max(1, (last - first) * ROW_H), dpr = window.devicePixelRatio || 1;
   cv.style.top = first * ROW_H + 'px'; cv.style.width = w + 'px'; cv.style.height = hgt + 'px';
@@ -851,7 +1176,7 @@ function drawGraph(first, last) {
       continue;
     }
     if (c.sha === headSha) {
-      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, (r.merge ? 5 : NODE_R) + 3, 0, 7); ctx.stroke();
+      ctx.strokeStyle = headRing; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, (r.merge ? 5 : NODE_R) + 3, 0, 7); ctx.stroke();
     }
     if (r.merge) { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.fill(); continue; }
     ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, NODE_R, 0, 7); ctx.fill();
@@ -870,8 +1195,8 @@ function scrollToRow(i, center) {
 function selectCommit(sha, scroll = true) {
   if (!sha) return;
   S.selected = sha;
-  rerenderRows();
-  if (scroll) scrollToSha(sha);
+  if (scroll) scrollToSha(sha); else renderRows();
+  markSelected();
   showDetail(sha);
 }
 
@@ -928,11 +1253,41 @@ function initGraph() {
     const ref = pill ? refs.find(x => x.name === pill.dataset.rname) : refs.find(x => x.type === 'local') || refs.find(x => x.type === 'remote');
     dropMenu(src, ref ? { type: ref.type, name: ref.name, sha: c.sha } : { type: 'commit', name: c.sha, sha: c.sha }, e.clientX, e.clientY);
   });
-  $('#refs-resize').addEventListener('mousedown', e => {
-    e.preventDefault(); const x0 = e.clientX, w0 = S.refsW; document.body.classList.add('resizing');
-    const mv = ev => { S.refsW = Math.max(80, Math.min(460, w0 + ev.clientX - x0)); $('#graph-view').style.setProperty('--refs-w', S.refsW + 'px'); rerenderRows(); };
-    const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); document.body.classList.remove('resizing'); store.set('refsW', S.refsW); };
-    document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+  const colOf = h => h.dataset.col || 'refs';
+  const curW = k => k === 'refs' ? S.refsW : k === 'graph' ? graphWidth() : (S.colW[k] || $('.h-' + k).getBoundingClientRect().width);
+  const setW = (k, w) => {
+    const [lo, hi] = COL_LIMITS[k]; w = Math.round(Math.max(lo, Math.min(hi, w)));
+    if (k === 'refs') S.refsW = w; else S.colW[k] = w;
+  };
+  $$('#graph-header .col-resize').forEach(h => {
+    h.title = 'Arraste para ajustar a largura · duplo clique volta ao padrão';
+    h.addEventListener('mousedown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault(); e.stopPropagation();
+      const k = colOf(h), x0 = e.clientX, w0 = curW(k), sign = h.classList.contains('left') ? -1 : 1;
+      document.body.classList.add('resizing'); h.classList.add('active');
+      let raf = 0;
+      const mv = ev => {
+        const before = curW(k);
+        setW(k, w0 + sign * (ev.clientX - x0)); applyColWidths();
+        // A mensagem do commit nunca fica com menos de 120px.
+        if (curW(k) > before && $('.h-msg').getBoundingClientRect().width < 120) { setW(k, before); applyColWidths(); }
+        if (!raf) raf = requestAnimationFrame(() => { raf = 0; rerenderRows(); });
+      };
+      const up = () => {
+        document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up);
+        document.body.classList.remove('resizing'); h.classList.remove('active');
+        store.set('refsW', S.refsW); store.set('colW', S.colW);
+      };
+      document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+    });
+    h.addEventListener('dblclick', e => {
+      e.stopPropagation();
+      const k = colOf(h);
+      if (k === 'refs') S.refsW = 190; else delete S.colW[k];
+      store.set('refsW', S.refsW); store.set('colW', S.colW);
+      applyColWidths(); rerenderRows();
+    });
   });
 }
 
@@ -986,13 +1341,72 @@ async function loadCommitDetail(sha) {
 }
 
 function statusBadge(s) {
-  const map = { M: ['M', 'modificado'], A: ['+', 'adicionado'], D: ['−', 'excluído'], R: ['R', 'renomeado'], C: ['C', 'copiado'], T: ['T', 'tipo alterado'], U: ['!', 'em conflito'], '?': ['+', 'novo (não rastreado)'] };
-  const [ch, t] = map[s] || [s, s];
-  return `<span class="fst st-${s === '?' ? 'A' : esc(s)}" title="${t}">${ch}</span>`;
+  const map = { M: ['pencil', 'modificado'], A: ['plus', 'adicionado'], D: ['minus', 'excluído'], R: ['arrow-right', 'renomeado'], C: ['copy', 'copiado'],
+    T: ['pencil', 'tipo alterado'], U: ['alert', 'em conflito'], '?': ['plus', 'novo (não rastreado)'] };
+  const [ic, t] = map[s] || ['file', s];
+  return `<span class="fst st-${s === '?' ? 'A' : esc(s)}" title="${t}">${icon(ic, 14)}</span>`;
 }
-function pathHtml(p, old) {
+function pathHtml(p, old, nameOnly) {
   const i = p.lastIndexOf('/');
-  return `<span class="fpath"><span class="fdir">${esc(p.slice(0, i + 1))}</span>${esc(p.slice(i + 1))}${old && old !== p ? ` <span class="fold">← ${esc(old)}</span>` : ''}</span>`;
+  const dir = nameOnly || i < 0 ? '' : p.slice(0, i);
+  return `<span class="fpath">${dir ? `<span class="fdir">${esc(dir)}</span><span class="fsep">/</span>` : ''}<span class="fname">${esc(p.slice(i + 1))}</span>${
+    old && old !== p ? `<span class="fold">&nbsp;← ${esc(old)}</span>` : ''}</span>`;
+}
+
+// ---- lista de arquivos: por caminho ou em árvore, com ordenação (vale para o WIP e para os commits)
+S.treeClosed = new Set(store.get('treeClosed', []));
+const fileBase = p => p.slice(p.lastIndexOf('/') + 1);
+const STATUS_ORDER = { U: 0, M: 1, T: 1, R: 2, C: 2, A: 3, '?': 3, D: 4 };
+function sortFiles(files) {
+  const by = settings.fileSort, cmp = (a, b) => a.localeCompare(b, 'pt-BR', { numeric: true, sensitivity: 'base' });
+  return [...files].sort((a, b) => by === 'name' ? cmp(fileBase(a.path), fileBase(b.path)) || cmp(a.path, b.path)
+    : by === 'status' ? (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9) || cmp(a.path, b.path) : cmp(a.path, b.path));
+}
+function fileListHtml(files, rowFn, scope, dirActs = '') {
+  if (settings.fileView !== 'tree') return sortFiles(files).map(f => rowFn(f, 0, false)).join('');
+  const root = { dirs: new Map(), files: [] };
+  for (const f of files) {
+    let n = root;
+    for (const d of f.path.split('/').slice(0, -1)) { if (!n.dirs.has(d)) n.dirs.set(d, { dirs: new Map(), files: [] }); n = n.dirs.get(d); }
+    n.files.push(f);
+  }
+  const count = n => n.files.length + [...n.dirs.values()].reduce((a, c) => a + count(c), 0);
+  const walk = (node, prefix, depth) => {
+    let out = '';
+    for (let [name, child] of [...node.dirs].sort(([a], [b]) => a.localeCompare(b, 'pt-BR', { numeric: true }))) {
+      let full = prefix + name;
+      while (!child.files.length && child.dirs.size === 1) { const [n2, c2] = [...child.dirs][0]; name += '/' + n2; full += '/' + n2; child = c2; }
+      const key = `${scope}:${full}`, closed = S.treeClosed.has(key);
+      out += `<div class="frow fdirrow${closed ? ' closed' : ''}" data-tdir="${esc(full)}" data-tkey="${esc(key)}" style="--depth:${depth}" title="${esc(full)}">` +
+        `<span class="tcaret">${icon('caret-down', 13)}</span><span class="tfolder">${icon('folder', 14)}</span>` +
+        `<span class="fpath"><span class="fname">${esc(name)}</span></span><span class="tcount">${count(child)}</span>${dirActs ? `<span class="facts">${dirActs}</span>` : ''}</div>`;
+      if (!closed) out += walk(child, full + '/', depth + 1);
+    }
+    return out + sortFiles(node.files).map(f => rowFn(f, depth, true)).join('');
+  };
+  return walk(root, '', 0);
+}
+function fileTools() {
+  const seg = (v, ic, label) => h('button', { class: 'seg-btn' + (settings.fileView === v ? ' on' : ''), title: label === 'Árvore' ? 'Agrupar por pastas' : 'Lista com o caminho completo',
+    html: `${icon(ic, 14)}<span>${label}</span>`, onclick: () => setFileView({ fileView: v }) });
+  const sortLabel = { path: 'Ordenar por caminho', name: 'Ordenar por nome do arquivo', status: 'Ordenar por tipo de alteração' };
+  return h('div', { class: 'file-tools' },
+    h('button', { class: 'icon-btn sm', title: `${sortLabel[settings.fileSort]} (clique para mudar)`, html: icon('sort', 16), onclick: e => {
+      const r = e.currentTarget.getBoundingClientRect();
+      showMenu(r.left, r.bottom + 4, [{ header: 'Ordenar arquivos' }, ...Object.entries(sortLabel).map(([v, l]) =>
+        ({ label: l.replace('Ordenar por ', 'Por '), icon: settings.fileSort === v ? 'check' : null, action: () => setFileView({ fileSort: v }) }))]);
+    } }),
+    h('div', { class: 'seg' }, seg('path', 'list', 'Caminho'), seg('tree', 'tree', 'Árvore')));
+}
+function setFileView(patch) {
+  Object.assign(settings, patch); saveSettings();
+  if (!S.state) return;
+  if (S.selected === 'WIP') renderWip(true); else if (S.selected) showDetail(S.selected);
+}
+function toggleTreeDir(key) {
+  if (S.treeClosed.has(key)) S.treeClosed.delete(key); else S.treeClosed.add(key);
+  store.set('treeClosed', [...S.treeClosed].slice(-500));
+  if (S.selected === 'WIP') renderWip(); else if (S.selected) showDetail(S.selected);
 }
 
 function renderCommitDetail(d, stash) {
@@ -1027,13 +1441,13 @@ function renderCommitDetail(d, stash) {
     h('span', { class: 'n-add' }, `+${adds}`), h('span', { class: 'n-del' }, `−${dels}`),
     d.parents.length > 1 ? h('span', { class: 'muted', style: { textTransform: 'none', letterSpacing: 0, fontWeight: 400 } }, '(comparado ao 1º pai)') : null);
   const fl = h('div', { class: 'flist' });
-  fl.innerHTML = d.files.map(f => {
+  fl.innerHTML = fileListHtml(d.files, (f, depth, nameOnly) => {
     const active = S.diff?.mode === 'commit' && S.diff.sha === d.sha && S.diff.path === f.path ? ' active' : '';
     const nums = f.binary ? '<span class="muted">bin</span>' : `<span class="a">+${f.add}</span><span class="d">−${f.del}</span>`;
-    return `<div class="frow${active}" data-sha="${d.sha}" data-path="${esc(f.path)}"${f.oldPath ? ` data-old="${esc(f.oldPath)}"` : ''} data-status="${esc(f.status)}" title="${esc(f.path)}">${statusBadge(f.status)}${pathHtml(f.path, f.oldPath)}<span class="fnum">${nums}</span></div>`;
-  }).join('') + (d.truncated ? '<div class="empty muted" style="padding:6px 16px">(lista truncada)</div>' : '');
+    return `<div class="frow${active}" data-sha="${d.sha}" data-path="${esc(f.path)}"${f.oldPath ? ` data-old="${esc(f.oldPath)}"` : ''} data-status="${esc(f.status)}" style="--depth:${depth}" title="${esc(f.path)}">${statusBadge(f.status)}${pathHtml(f.path, f.oldPath, nameOnly)}<span class="fnum">${nums}</span></div>`;
+  }, 'commit') + (d.truncated ? '<div class="empty muted" style="padding:6px 16px">(lista truncada)</div>' : '');
   if (!d.files.length) fl.innerHTML = '<div class="d-loading">Nenhum arquivo alterado.</div>';
-  el.append(top, msg, who, fh, fl);
+  el.append(top, msg, who, fh, d.files.length ? fileTools() : null, fl);
 }
 
 function draft() {
@@ -1042,31 +1456,49 @@ function draft() {
 }
 function saveDraft() { store.set('draft:' + S.repo, draft()); }
 
+const secClosed = store.get('secClosed', {});
 function buildWip() {
   const el = $('#detail'); el.innerHTML = ''; el.scrollTop = 0;
   const d = draft();
-  const sec = (id, title, btn, cls = '') => h('section', { class: 'stage-sec ' + cls, id },
-    h('header', null, h('span', { class: 'sec-title' }, title), h('span', { class: 'count' }),
-      btn ? h('button', { class: 'btn xs', onclick: btn.fn }, btn.label) : null),
+  const sec = (id, title, btn, cls = '') => h('section', { class: 'stage-sec ' + cls + (secClosed[id] ? ' closed' : ''), id },
+    h('header', null,
+      h('button', { class: 'sec-toggle', type: 'button', title: 'Recolher/expandir', onclick: () => {
+        secClosed[id] = !secClosed[id]; store.set('secClosed', secClosed); $('#' + id).classList.toggle('closed', !!secClosed[id]);
+      } }, h('span', { class: 'tcaret', html: icon('caret-down', 14) }), h('span', { class: 'sec-title' }, title), h('span', { class: 'count' })),
+      btn ? h('button', { class: 'btn xs ' + (btn.cls || ''), onclick: btn.fn }, btn.label) : null),
     h('div', { class: 'flist' }));
-  const summary = h('input', { type: 'text', id: 'cb-summary', placeholder: 'Resumo do commit (obrigatório)', maxlength: 500, spellcheck: 'true', value: d.summary });
+  const summary = h('input', { type: 'text', id: 'cb-summary', placeholder: 'Resumo do commit', maxlength: 500, spellcheck: 'true', value: d.summary });
   const bodyTa = h('textarea', { id: 'cb-body', placeholder: 'Descrição (opcional)', rows: 3, spellcheck: 'true' });
   bodyTa.value = d.body;
+  const bodyH = store.get('cbBodyH', 0); if (bodyH) bodyTa.style.height = bodyH + 'px';
   const amend = h('input', { type: 'checkbox', id: 'cb-amend' }); amend.checked = S.amend;
+  const grip = h('div', { class: 'wip-grip', title: 'Arraste para dar mais espaço aos arquivos ou à mensagem' }, h('span'));
   el.append(h('div', { class: 'wip-panel' },
-    h('div', { class: 'wip-head' }, h('span', { html: icon('edit', 15) }), h('div', { class: 'wip-title', id: 'wip-title' }),
-      h('button', { class: 'icon-btn', title: 'Guardar tudo num stash…', html: icon('stash', 16), onclick: () => stashDialog() }),
-      h('button', { class: 'icon-btn', title: 'Descartar TODAS as alterações…', html: icon('trash', 16), onclick: discardAll })),
+    h('div', { class: 'wip-head' },
+      h('button', { class: 'btn icon danger-outline', title: 'Descartar TODAS as alterações…', html: icon('trash', 16), onclick: discardAll }),
+      h('div', { class: 'wip-title', id: 'wip-title' }),
+      h('button', { class: 'icon-btn', title: 'Guardar tudo num stash…', html: icon('stash', 16), onclick: () => stashDialog() })),
+    fileTools(),
     h('div', { class: 'wip-sections' },
       sec('sec-conflicts', 'Conflitos', null, 'conflict'),
-      sec('sec-unstaged', 'Não preparados', { label: 'Preparar tudo', fn: () => act('Preparando tudo…', () => rpost('stage-all')) }),
+      sec('sec-unstaged', 'Não preparados', { label: 'Preparar tudo', cls: 'stage-all', fn: () => act('Preparando tudo…', () => rpost('stage-all')) }),
       sec('sec-staged', 'Preparados', { label: 'Remover tudo', fn: () => act('Removendo do stage…', () => rpost('unstage-all')) })),
     h('div', { class: 'commit-box' },
-      h('div', { class: 'cb-head' }, h('span', null, 'Mensagem do commit'), h('label', { class: 'check', title: 'Substitui o último commit (git commit --amend)' }, amend, 'Emendar último commit')),
-      h('div', { class: 'cb-summary-wrap' }, summary, h('span', { id: 'cb-count' })),
-      bodyTa,
-      h('button', { class: 'btn primary block', id: 'cb-commit', onclick: doCommit }, 'Commit'),
+      grip,
+      h('label', { class: 'check cb-amend', title: 'Substitui o último commit (git commit --amend)' }, amend, 'Emendar o último commit'),
+      h('div', { class: 'cb-msg' },
+        h('div', { class: 'cb-summary-wrap' }, summary, h('span', { id: 'cb-count' })),
+        bodyTa),
+      h('button', { class: 'btn primary block cb-btn', id: 'cb-commit', onclick: doCommit }, 'Commit'),
       h('div', { id: 'cb-hint', class: 'muted sm' }))));
+  grip.addEventListener('mousedown', e => {
+    e.preventDefault();
+    const y0 = e.clientY, h0 = bodyTa.getBoundingClientRect().height;
+    const mv = ev => { bodyTa.style.height = Math.max(44, Math.min(innerHeight * 0.6, h0 + (y0 - ev.clientY))) + 'px'; };
+    const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); document.body.classList.remove('resizing-v'); store.set('cbBodyH', Math.round(bodyTa.getBoundingClientRect().height)); };
+    document.body.classList.add('resizing-v');
+    document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+  });
   const onInput = () => { const dd = draft(); dd.summary = summary.value; dd.body = bodyTa.value; saveDraft(); updateCommitButton(); };
   summary.addEventListener('input', onInput); bodyTa.addEventListener('input', onInput);
   const ctrlEnter = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); doCommit(); } };
@@ -1086,15 +1518,19 @@ function buildWip() {
   });
 }
 
-function wipRowHtml(f, kind) {
+function wipRowHtml(f, kind, depth = 0, nameOnly = false) {
   const active = S.diff?.mode === 'wip' && S.diff.kind === kind && S.diff.path === f.path ? ' active' : '';
   let acts = '';
   if (kind === 'unstaged' || kind === 'untracked')
     acts = `<button class="icon-btn discard" data-fact="discard" title="${kind === 'untracked' ? 'Excluir arquivo' : 'Descartar alterações'}">${icon('trash', 13)}</button><button class="icon-btn stage" data-fact="stage" title="Preparar (stage)">${icon('plus', 15)}</button>`;
   else if (kind === 'staged') acts = `<button class="icon-btn discard" data-fact="unstage" title="Remover do stage">${icon('minus', 15)}</button>`;
   else if (kind === 'conflicted') acts = `<button class="icon-btn stage" data-fact="resolved" title="Marcar como resolvido">${icon('check', 14)}</button>`;
-  return `<div class="frow${active}" data-kind="${kind}" data-path="${esc(f.path)}"${f.oldPath ? ` data-old="${esc(f.oldPath)}"` : ''} data-status="${esc(f.status)}" title="${esc(f.path)}">${statusBadge(f.status)}${pathHtml(f.path, f.oldPath)}<span class="facts">${acts}</span></div>`;
+  return `<div class="frow${active}" data-kind="${kind}" data-path="${esc(f.path)}"${f.oldPath ? ` data-old="${esc(f.oldPath)}"` : ''} data-status="${esc(f.status)}" style="--depth:${depth}" title="${esc(f.path)}">${statusBadge(f.status)}${pathHtml(f.path, f.oldPath, nameOnly)}<span class="facts">${acts}</span></div>`;
 }
+const DIR_ACTS = {
+  unstaged: `<button class="icon-btn stage" data-dact="stage" title="Preparar a pasta inteira">${icon('plus', 15)}</button>`,
+  staged: `<button class="icon-btn discard" data-dact="unstage" title="Remover a pasta do stage">${icon('minus', 15)}</button>`,
+};
 
 function renderWip(full) {
   const el = $('#detail');
@@ -1103,8 +1539,11 @@ function renderWip(full) {
   const st = S.state, s = st.status;
   const fill = (id, files, kind, emptyMsg) => {
     const sec = $('#' + id);
-    sec.querySelector('.count').textContent = files.length;
-    sec.querySelector('.flist').innerHTML = files.length ? files.map(f => wipRowHtml(f, f.untracked ? 'untracked' : kind)).join('') : `<div class="empty">${emptyMsg}</div>`;
+    sec.querySelector('.count').textContent = `(${files.length})`;
+    sec.querySelector('.flist').dataset.kind = kind;
+    sec.querySelector('.flist').innerHTML = files.length
+      ? fileListHtml(files, (f, depth, nameOnly) => wipRowHtml(f, f.untracked ? 'untracked' : kind, depth, nameOnly), kind, DIR_ACTS[kind] || '')
+      : `<div class="empty">${emptyMsg}</div>`;
     const btn = sec.querySelector('header .btn'); if (btn) btn.disabled = !files.length;
   };
   fill('sec-conflicts', s.conflicted, 'conflicted', '');
@@ -1112,8 +1551,9 @@ function renderWip(full) {
   fill('sec-unstaged', s.unstaged, 'unstaged', 'Nenhuma alteração pendente');
   fill('sec-staged', s.staged, 'staged', 'Nada preparado — clique no + dos arquivos');
   const where = st.head.branch || (st.head.sha ? 'HEAD destacado' : 'repositório vazio');
-  $('#wip-title').textContent = `${S.wipCount} arquivo${S.wipCount === 1 ? '' : 's'} alterado${S.wipCount === 1 ? '' : 's'} em ${where}`;
-  if (s.truncated) $('#wip-title').textContent += ' (lista truncada)';
+  const title = $('#wip-title');
+  title.innerHTML = `<span class="wt-n">${S.wipCount} ${S.wipCount === 1 ? 'alteração' : 'alterações'} em</span><span class="wt-branch" title="${esc(where)}">${esc(where)}</span>` +
+    (s.truncated ? '<span class="muted sm">(lista truncada)</span>' : '');
   if (st.operation && st.opInfo.message && S.opPrefilled !== st.operation) {
     const sm = $('#cb-summary'), bd = $('#cb-body');
     if (!sm.value.trim()) {
@@ -1150,6 +1590,7 @@ async function doCommit() {
   const summary = $('#cb-summary').value.trim(), body = $('#cb-body').value.trimEnd();
   const amend = $('#cb-amend').checked;
   if (amend && !await confirmDialog({ title: 'Emendar o último commit?', message: 'O último commit será substituído (novo SHA). Se ele já foi enviado ao remoto, você vai precisar de force push.', okText: 'Emendar' })) return;
+  if (!await identityCheck()) return;
   const message = body.trim() ? `${summary}\n\n${body}` : summary;
   const ok = await act(amend ? 'Emendando commit…' : 'Criando commit…', () => rpost('commit', { message, amend }), { success: amend ? 'Commit emendado.' : 'Commit criado.' });
   if (ok) {
@@ -1184,6 +1625,14 @@ function initDetail() {
   const el = $('#detail');
   el.addEventListener('click', e => {
     const row = e.target.closest('.frow'); if (!row) return;
+    if (row.dataset.tdir != null) {
+      const dact = e.target.closest('[data-dact]');
+      if (!dact) return toggleTreeDir(row.dataset.tkey);
+      e.stopPropagation();
+      const kind = row.closest('.flist')?.dataset.kind, prefix = row.dataset.tdir + '/';
+      const paths = (S.state.status[kind] || []).map(f => f.path).filter(p => p.startsWith(prefix));
+      return dact.dataset.dact === 'stage' ? stageFiles(paths) : unstageFiles(paths);
+    }
     const fact = e.target.closest('[data-fact]');
     if (row.dataset.kind) {
       if (fact) { e.stopPropagation(); return fileAction(fact.dataset.fact, row.dataset.kind, row.dataset.path); }
@@ -1192,13 +1641,13 @@ function initDetail() {
     if (row.dataset.sha) openDiff({ mode: 'commit', sha: row.dataset.sha, path: row.dataset.path, oldPath: row.dataset.old, status: row.dataset.status });
   });
   el.addEventListener('dblclick', e => {
-    const row = e.target.closest('.frow'); if (!row || !row.dataset.kind || e.target.closest('[data-fact]')) return;
+    const row = e.target.closest('.frow'); if (!row || !row.dataset.kind || e.target.closest('[data-fact], [data-dact]')) return;
     const k = row.dataset.kind;
     if (k === 'unstaged' || k === 'untracked') stageFiles([row.dataset.path]);
     else if (k === 'staged') unstageFiles([row.dataset.path]);
   });
   el.addEventListener('contextmenu', e => {
-    const row = e.target.closest('.frow'); if (!row) return;
+    const row = e.target.closest('.frow'); if (!row || row.dataset.tdir != null) return;
     e.preventDefault();
     fileMenu(e.clientX, e.clientY, row.dataset);
   });
@@ -1210,8 +1659,11 @@ function fileMenu(x, y, ds) {
   if (kind === 'unstaged' || kind === 'untracked') items.push({ label: 'Preparar (stage)', icon: 'plus', action: () => stageFiles([path]) }, { label: kind === 'untracked' ? 'Excluir arquivo…' : 'Descartar alterações…', icon: 'trash', danger: true, action: () => fileAction('discard', kind, path) });
   if (kind === 'staged') items.push({ label: 'Remover do stage', icon: 'minus', action: () => unstageFiles([path]) });
   if (kind === 'conflicted') items.push({ label: 'Usar versão HEAD (ours)', action: () => resolveConflict(path, 'ours') }, { label: 'Usar versão incoming (theirs)', action: () => resolveConflict(path, 'theirs') }, { label: 'Marcar como resolvido', icon: 'check', action: () => resolveConflict(path, 'resolved') });
+  if (kind === 'untracked') items.push('-', ...ignoreItems(path));
   items.push('-');
   if (kind !== 'untracked') items.push({ label: 'Histórico do arquivo', icon: 'history', action: () => fileHistory(path) });
+  if (kind !== 'untracked' && kind !== 'conflicted' && ds.status !== 'D')
+    items.push({ label: 'Blame — quem alterou cada linha', icon: 'blame', action: () => openBlame(path, kind ? '' : sha) });
   items.push({ label: 'Abrir arquivo', icon: 'external', action: () => rpost('reveal', { path, open: true }).catch(toastError) },
     { label: 'Mostrar na pasta', icon: 'folder', action: () => rpost('reveal', { path }).catch(toastError) },
     { label: 'Copiar caminho', icon: 'copy', action: () => copy(path) });
@@ -1308,6 +1760,8 @@ function renderDiffHeader() {
         btn('Marcar resolvido', 'check', () => resolveConflict(d.path, 'resolved'), 'primary'));
   }
   if (!(d.mode === 'wip' && d.kind === 'untracked')) tools.append(ib('history', 'Histórico do arquivo', () => fileHistory(d.path)));
+  if (!(d.mode === 'wip' && (d.kind === 'untracked' || d.kind === 'conflicted')) && d.status !== 'D')
+    tools.append(ib('blame', 'Blame — quem alterou cada linha', () => openBlame(d.path, d.mode === 'commit' ? d.sha : '')));
   tools.append(ib('external', 'Abrir arquivo no programa padrão', () => rpost('reveal', { path: d.path, open: true }).catch(toastError)), ib('x', 'Fechar (Esc)', () => closeDiff()));
   hd.append(h('div', { class: 'dh-file' }, h('span', { html: statusBadge(d.status || 'M') }),
     h('span', { class: 'dh-path', title: d.path, html: `<span class="fdir">${esc(d.path.slice(0, i + 1))}</span><b>${esc(d.path.slice(i + 1))}</b>${d.oldPath && d.oldPath !== d.path ? ` <span class="muted">← ${esc(d.oldPath)}</span>` : ''}` }),
@@ -1538,6 +1992,8 @@ async function hunkAction(fi, hi, a) {
 
 function initDiff() {
   $('#diff-body').addEventListener('click', e => {
+    const bl = e.target.closest('[data-bsha]');
+    if (bl) { const sha = bl.dataset.bsha; if (S.index.has(sha)) { closeDiff(); selectCommit(sha); } else toast('Esse commit não está carregado no grafo (talvez esteja oculto ou além do limite).', 'info'); return; }
     const hb = e.target.closest('[data-hact]');
     if (hb) { const hk = hb.closest('.hunk'); return hunkAction(+hk.dataset.f, +hk.dataset.h, hb.dataset.hact); }
     const cb = e.target.closest('[data-cact]');
@@ -1642,9 +2098,35 @@ async function doCheckout(kind, ref, extra = {}) {
   });
 }
 
-const doMerge = ref => act(`Merge de ${ref}…`, () => rpost('merge', { ref }), {
-  success: r => (/Already up.to.date/i.test(r.output) ? 'Nada para mesclar: já está atualizado.' : /Fast-forward/i.test(r.output) ? `Fast-forward para ${ref}.` : `Merge de ${ref} concluído.`),
-});
+async function doMerge(ref, mode) {
+  const ok = await act(`Merge de ${ref}…`, () => rpost('merge', { ref, mode }), {
+    success: r => (/Already up.to.date/i.test(r.output) ? 'Nada para mesclar: já está atualizado.'
+      : mode === 'squash' ? `Alterações de ${ref} preparadas. Revise e faça o commit.`
+      : /Fast-forward/i.test(r.output) ? `Fast-forward para ${ref}.` : `Merge de ${ref} concluído.`),
+  });
+  if (ok && mode === 'squash') {
+    const d = draft();
+    if (!d.summary.trim()) { d.summary = `Squash de ${ref}`; saveDraft(); }
+    if (S.hasWip) selectCommit('WIP');
+  }
+  return ok;
+}
+
+const MERGE_MODES = [
+  { value: '', label: 'Padrão — fast-forward se der, senão cria commit de merge' },
+  { value: 'no-ff', label: 'Sempre criar commit de merge (--no-ff)' },
+  { value: 'ff-only', label: 'Somente fast-forward (falha se os branches divergiram)' },
+  { value: 'squash', label: 'Squash — junta tudo em alterações preparadas, sem commit' },
+];
+async function mergeDialog(ref) {
+  const cur = S.state.head.branch || 'HEAD';
+  const v = await promptDialog({ title: 'Merge com opções', width: 520, okText: 'Fazer merge',
+    message: `Mesclar ${b(short(ref))} em ${b(cur)}.`,
+    fields: [{ name: 'mode', label: 'Tipo de merge', type: 'select', value: store.get('mergeMode', ''), options: MERGE_MODES }] });
+  if (!v) return;
+  store.set('mergeMode', v.mode);
+  return doMerge(ref, v.mode || undefined);
+}
 
 async function doRebase(onto) {
   const cur = S.state.head.branch || 'HEAD';
@@ -1774,7 +2256,16 @@ async function doPush({ force = false, choose = false } = {}) {
     if (!v) return;
     params = { ...params, remote: v.remote, branch: v.branch, setUpstream: v.setUpstream };
   }
-  await act(force ? 'Force push…' : 'Push…', () => rpost('push', params), { btn: $('#tb-push'), success: r => (/Everything up-to-date/i.test(r.output) ? 'Nada para enviar: já está atualizado.' : 'Push concluído.') });
+  const branch = params.branch || hd.branch, remote = params.remote || (hd.upstream || '').split('/')[0] || 'origin';
+  await act(force ? 'Force push…' : 'Push…', () => rpost('push', params), { btn: $('#tb-push'), success: r => {
+    if (/Everything up-to-date/i.test(r.output)) return 'Nada para enviar: já está atualizado.';
+    const url = r.prUrl || (!hd.upstream ? prLink(S.state.remotes.find(x => x.name === remote), branch) : null);
+    if (!url) return 'Push concluído.';
+    const kind = /merge_requests/.test(url) || S.state.remotes.find(x => x.name === remote)?.provider === 'gitlab' ? 'merge request' : 'pull request';
+    const isNew = /\/new\b|merge_requests\/new/.test(url);
+    toast('Push concluído.', 'ok', '', 12000, [{ label: isNew ? `Abrir ${kind}` : `Ver ${kind}`, cls: 'primary', fn: () => openUrl(url) }]);
+    return null;
+  } });
 }
 
 async function addRemoteDialog() {
@@ -1813,6 +2304,255 @@ async function fileHistory(path) {
   } catch (e) { list.innerHTML = ''; list.append(h('div', { class: 'd-error' }, e.message)); }
 }
 
+// ---------------------------------------------------------------- tema
+
+function applyTheme() {
+  const t = settings.theme === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : settings.theme;
+  document.documentElement.dataset.theme = t === 'light' ? 'light' : 'dark';
+  const css = getComputedStyle(document.documentElement);
+  bgColor = css.getPropertyValue('--bg-1').trim() || bgColor;
+  headRing = css.getPropertyValue('--tx-strong').trim() || headRing;
+  if (S.state) rerenderRows();
+}
+
+// ---------------------------------------------------------------- desfazer / refazer
+
+async function doUndo(redo) {
+  const info = redo ? S.state?.redo : S.state?.undo;
+  if (!info) return toast(redo ? 'Nada para refazer.' : 'Nada para desfazer.', 'info', '', 2000);
+  await act(`${redo ? 'Refazendo' : 'Desfazendo'}: ${info.label}…`, () => rpost(redo ? 'redo' : 'undo'),
+    { success: r => `${redo ? 'Refeito' : 'Desfeito'}: ${r.label}`, btn: $(redo ? '#tb-redo' : '#tb-undo') });
+}
+
+// ---------------------------------------------------------------- ocultar / solo no grafo
+
+const refFull = (type, name) => (type === 'local' ? 'refs/heads/' : type === 'remote' ? 'refs/remotes/' : type === 'tag' ? 'refs/tags/' : '') + name;
+function graphFilter() {
+  const f = S.repo ? store.get('graph:' + S.repo, null) : null;
+  return { hide: Array.isArray(f?.hide) ? f.hide : [], solo: Array.isArray(f?.solo) ? f.solo : [] };
+}
+function setGraphFilter(f) { store.set('graph:' + S.repo, f); buildRefs(); renderSidebar(); refresh({ log: true }); }
+function logParams() {
+  const f = graphFilter();
+  return { limit: S.limit, order: settings.order, hide: f.hide.length ? JSON.stringify(f.hide) : '', solo: f.solo.length ? JSON.stringify(f.solo) : '' };
+}
+function isRefHidden(full) { const f = graphFilter(); return f.solo.length ? !f.solo.includes(full) : f.hide.includes(full); }
+const hiddenCls = full => (isRefHidden(full) ? ' hidden-ref' : '');
+function eyeHtml(full, locked) {
+  if (locked) return '';
+  const hid = isRefHidden(full);
+  return `<button class="icon-btn xs side-eye${hid ? ' on' : ''}" data-eye="${esc(full)}" title="${hid ? 'Mostrar no grafo' : 'Ocultar no grafo'}">${icon(hid ? 'eye-off' : 'eye', 13)}</button>`;
+}
+function toggleHidden(full) {
+  const f = graphFilter(), flip = (list, x) => (list.includes(x) ? list.filter(y => y !== x) : [...list, x]);
+  if (f.solo.length) f.solo = flip(f.solo, full); else f.hide = flip(f.hide, full);
+  setGraphFilter(f);
+}
+function toggleSolo(full) {
+  const f = graphFilter();
+  f.solo = f.solo.includes(full) ? f.solo.filter(y => y !== full) : [...f.solo, full];
+  setGraphFilter(f);
+}
+function visibilityItems(type, name, current) {
+  const full = refFull(type, name), f = graphFilter(), hid = isRefHidden(full), inSolo = f.solo.includes(full);
+  return [
+    current ? null : { label: hid ? 'Mostrar no grafo' : 'Ocultar no grafo', icon: hid ? 'eye' : 'eye-off', action: () => toggleHidden(full) },
+    { label: inSolo ? 'Sair do solo' : f.solo.length ? 'Adicionar ao solo' : 'Solo — mostrar só este', icon: 'solo', action: () => toggleSolo(full) },
+    f.hide.length || f.solo.length ? { label: 'Mostrar todos os branches', icon: 'eye', action: () => setGraphFilter({ hide: [], solo: [] }) } : null,
+  ];
+}
+
+// ---------------------------------------------------------------- reescrever histórico (rebase interativo)
+
+function headAncestors() {
+  if (S._anc && S._anc.log === S.log && S._anc.head === S.state.head.sha) return S._anc.set;
+  const set = new Set(), stack = S.state.head.sha ? [S.state.head.sha] : [];
+  while (stack.length) {
+    const sha = stack.pop();
+    if (set.has(sha)) continue;
+    set.add(sha);
+    const i = S.index.get(sha);
+    if (i != null) stack.push(...S.commits[i].parents);
+  }
+  S._anc = { log: S.log, head: S.state.head.sha, set };
+  return set;
+}
+const commitAt = sha => { const i = S.index.get(sha); return i == null ? null : S.commits[i]; };
+const baseOf = c => c.parents[0] || 'ROOT';
+const REWRITE_NOTE = 'Os commits reescritos ganham novos SHAs. Se já foram enviados ao remoto, será preciso force push. Dá para voltar atrás com <b>Desfazer</b>.';
+
+function rewriteItems(c) {
+  if (!S.state.head.sha || !headAncestors().has(c.sha)) return [];
+  const merge = c.parents.length > 1, parent = c.parents[0] && commitAt(c.parents[0]);
+  const canSquash = !merge && parent && parent.parents.length <= 1;
+  const busy = !!S.state.operation;
+  return ['-', { header: 'Reescrever histórico' },
+    { label: 'Editar mensagem…', icon: 'edit', disabled: merge || busy, action: () => rewordCommit(c) },
+    { label: 'Squash no commit anterior…', icon: 'squash', disabled: !canSquash || busy, action: () => squashIntoParent(c, false) },
+    { label: 'Fixup no anterior (descarta esta mensagem)', icon: 'squash', disabled: !canSquash || busy, action: () => squashIntoParent(c, true) },
+    { label: 'Excluir este commit (drop)…', icon: 'trash', danger: true, disabled: merge || busy, action: () => dropCommit(c) },
+    { label: 'Rebase interativo a partir daqui…', icon: 'list', disabled: merge || busy, action: () => interactiveRebase(baseOf(c)) }];
+}
+
+async function commitMessage(sha) {
+  let d = S.detailCache.get(sha);
+  if (!d) { d = await rget('commit', { sha }); S.detailCache.set(sha, d); }
+  return d.message;
+}
+const runRewrite = (label, params, success) => act(label, () => rpost('rebase-interactive', params), { success });
+
+async function rewordCommit(c) {
+  let msg; try { msg = await commitMessage(c.sha); } catch (e) { return toastError(e); }
+  const v = await promptDialog({ title: `Editar mensagem de ${c.sha.slice(0, 7)}`, width: 580, okText: 'Salvar mensagem', message: REWRITE_NOTE,
+    fields: [{ name: 'message', label: 'Mensagem do commit', type: 'textarea', rows: 7, value: msg, required: true }] });
+  if (!v || v.message.trim() === msg.trim()) return;
+  await runRewrite('Editando mensagem…', { base: baseOf(c), edits: { [c.sha]: { action: 'reword', message: v.message } } }, 'Mensagem atualizada.');
+}
+
+async function squashIntoParent(c, fixup) {
+  const parent = commitAt(c.parents[0]);
+  if (fixup) {
+    if (!await confirmDialog({ title: 'Fixup no commit anterior?', okText: 'Fazer fixup',
+      message: `As alterações de ${b(c.sha.slice(0, 7))} entram em ${b(parent.sha.slice(0, 7))} — “${esc(parent.subject)}”, mantendo só a mensagem dele.<br><br>${REWRITE_NOTE}` })) return;
+    return runRewrite('Fixup…', { base: baseOf(parent), edits: { [c.sha]: { action: 'fixup' } } }, 'Commits juntados.');
+  }
+  let m1, m2; try { [m1, m2] = await Promise.all([commitMessage(parent.sha), commitMessage(c.sha)]); } catch (e) { return toastError(e); }
+  const v = await promptDialog({ title: 'Squash no commit anterior', width: 580, okText: 'Juntar commits',
+    message: `Junta ${b(c.sha.slice(0, 7))} com ${b(parent.sha.slice(0, 7))} num commit só. ${REWRITE_NOTE}`,
+    fields: [{ name: 'message', label: 'Mensagem do commit resultante', type: 'textarea', rows: 8, value: `${m1.trim()}\n\n${m2.trim()}`, required: true }] });
+  if (!v) return;
+  await runRewrite('Squash…', { base: baseOf(parent), edits: { [c.sha]: { action: 'squash', message: v.message } } }, 'Commits juntados.');
+}
+
+async function dropCommit(c) {
+  if (!await confirmDialog({ title: 'Excluir commit do histórico?', danger: true, okText: 'Excluir commit',
+    message: `Remove ${b(c.sha.slice(0, 7))} — “${esc(c.subject)}” do histórico de ${b(S.state.head.branch || 'HEAD')}. As alterações dele somem dos commits seguintes (pode dar conflito).<br><br>${REWRITE_NOTE}` })) return;
+  await runRewrite('Excluindo commit…', { base: baseOf(c), edits: { [c.sha]: { action: 'drop' } } }, 'Commit removido do histórico.');
+}
+
+const REBASE_ACTIONS = [
+  { value: 'pick', label: 'Manter' },
+  { value: 'reword', label: 'Editar mensagem' },
+  { value: 'squash', label: 'Juntar ao anterior (squash)' },
+  { value: 'fixup', label: 'Juntar e descartar msg (fixup)' },
+  { value: 'drop', label: 'Excluir (drop)' },
+];
+
+async function interactiveRebase(base) {
+  let plan;
+  try { plan = await rget('rebase-plan', { base }); } catch (e) { return toastError(e); }
+  if (!plan.commits.length) return toast('Não há commits depois desse ponto.', 'info');
+  if (plan.hasMerges) return toast('O intervalo tem commits de merge: o rebase interativo do Polvo só funciona com histórico linear.', 'warn');
+  // Mais novo em cima (como no grafo). "Anterior" = a linha de baixo.
+  const items = plan.commits.slice().reverse().map(c => ({ ...c, action: 'pick', edited: null, subject: c.message.split('\n')[0] }));
+  const list = h('div', { class: 'rb-list' });
+  const err = h('div', { class: 'form-err' });
+  let dragIdx = null;
+
+  function validate() {
+    const oldestKept = [...items].reverse().find(x => x.action !== 'drop');
+    if (!oldestKept) return 'Todos os commits seriam excluídos.';
+    if (oldestKept.action === 'squash' || oldestKept.action === 'fixup') return `“${oldestKept.subject}” é o commit mais antigo mantido: não há commit anterior para juntar.`;
+    return '';
+  }
+  function render() {
+    list.innerHTML = '';
+    items.forEach((it, i) => {
+      const sel = h('select', { class: 'rb-action', onchange: e => { it.action = e.target.value; if (it.action === 'reword' && it.edited == null) it.edited = it.message; render(); } },
+        REBASE_ACTIONS.map(a => h('option', { value: a.value }, a.label)));
+      sel.value = it.action;
+      const row = h('div', { class: `rb-row rb-${it.action}`, draggable: 'true', dataset: { i } },
+        h('span', { class: 'rb-grip', title: 'Arraste para reordenar', html: icon('grip', 14) }),
+        sel,
+        h('div', { class: 'rb-text' }, h('div', { class: 'rb-sub' }, it.subject || '(sem mensagem)'),
+          h('div', { class: 'rb-meta' }, `${it.sha.slice(0, 7)} · ${it.author} · ${relTime(it.time)}`)),
+        h('span', { class: 'rb-move' },
+          h('button', { class: 'icon-btn xs', title: 'Subir (fica mais novo)', disabled: i === 0, html: icon('chevron-up', 13), onclick: () => move(i, i - 1) }),
+          h('button', { class: 'icon-btn xs', title: 'Descer (fica mais antigo)', disabled: i === items.length - 1, html: icon('chevron-down', 13), onclick: () => move(i, i + 1) })));
+      list.append(row);
+      if (it.action === 'reword' || it.action === 'squash') {
+        const ta = h('textarea', { class: 'rb-msg', rows: it.action === 'reword' ? 3 : 2,
+          placeholder: it.action === 'squash' ? 'Mensagem do commit resultante (vazio = junta as duas mensagens)' : 'Nova mensagem' });
+        ta.value = it.edited ?? '';
+        ta.addEventListener('input', () => { it.edited = ta.value; });
+        list.append(h('div', { class: 'rb-msg-wrap' }, ta));
+      }
+      row.addEventListener('dragstart', e => { dragIdx = i; row.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(i)); });
+      row.addEventListener('dragend', () => { dragIdx = null; render(); });
+      row.addEventListener('dragover', e => { if (dragIdx == null) return; e.preventDefault(); row.classList.add('rb-over'); });
+      row.addEventListener('dragleave', () => row.classList.remove('rb-over'));
+      row.addEventListener('drop', e => { e.preventDefault(); if (dragIdx != null && dragIdx !== i) move(dragIdx, i); });
+    });
+    err.textContent = validate();
+    if (okBtn) okBtn.disabled = !!err.textContent;
+  }
+  function move(from, to) {
+    if (to < 0 || to >= items.length) return;
+    const [x] = items.splice(from, 1); items.splice(to, 0, x); render();
+  }
+
+  const content = h('div', { class: 'rb' },
+    h('p', { class: 'form-msg', html: `Reorganizar os ${items.length} commit${items.length > 1 ? 's' : ''} de ${b(plan.branch || 'HEAD')} depois de ${b(base === 'ROOT' ? 'início do repositório' : short(base))}. O mais novo fica em cima; arraste para mudar a ordem. ${REWRITE_NOTE}` }),
+    list, err);
+  const m = openModal({ title: 'Rebase interativo', width: 760, content, buttons: [{ label: 'Cancelar', value: null, cls: 'ghost' },
+    { label: 'Iniciar rebase', cls: 'primary', onClick: close => { if (!validate()) close(true); } }] });
+  const okBtn = m.foot.lastChild;
+  render();
+  if (!await m.done) return;
+  const todo = items.slice().reverse().map(it => ({ sha: it.sha, action: it.action,
+    message: (it.action === 'reword' || it.action === 'squash') && it.edited?.trim() ? it.edited : undefined }));
+  await runRewrite('Rebase interativo…', { base, todo }, 'Rebase interativo concluído.');
+}
+
+// ---------------------------------------------------------------- blame
+
+async function openBlame(path, rev) {
+  revokeUrls();
+  const d = (S.diff = { mode: 'blame', path, sha: rev || '', urls: [] });
+  $('#graph-view').hidden = true; $('#diff-view').hidden = false;
+  markActiveFiles();
+  const hd = $('#diff-head'), body = $('#diff-body'), i = path.lastIndexOf('/');
+  hd.innerHTML = '';
+  hd.append(h('div', { class: 'dh-file' }, h('span', { html: icon('blame', 15) }),
+    h('span', { class: 'dh-path', title: path, html: `<span class="fdir">${esc(path.slice(0, i + 1))}</span><b>${esc(path.slice(i + 1))}</b>` }),
+    h('span', { class: 'dh-where' }, rev ? `blame em ${rev.slice(0, 7)}` : 'blame do arquivo atual')),
+    h('div', { class: 'dh-tools' },
+      h('button', { class: 'icon-btn', title: 'Histórico do arquivo', html: icon('history', 16), onclick: () => fileHistory(path) }),
+      h('button', { class: 'icon-btn', title: 'Fechar (Esc)', html: icon('x', 16), onclick: () => closeDiff() })));
+  body.innerHTML = '<div class="diff-note">Calculando blame…</div>';
+  let r;
+  try { r = await rget('blame', { path, rev }); }
+  catch (e) { if (S.diff === d) { body.innerHTML = ''; body.append(h('div', { class: 'd-error' }, e.message)); } return; }
+  if (S.diff !== d) return;
+  const ZERO = /^0+$/;
+  let html = '', prev = null;
+  r.lines.forEach(([sha, text], n) => {
+    const c = r.commits[sha] || {}, first = sha !== prev, wip = ZERO.test(sha);
+    prev = sha;
+    const info = !first ? '' : wip ? '<span class="bl-who muted">não commitado</span>'
+      : `<span class="bl-sha">${sha.slice(0, 7)}</span><span class="bl-who">${esc(c.author)}</span><span class="bl-when">${esc(relTime(c.time))}</span>`;
+    html += `<div class="bl${first ? ' first' : ''}" style="--bc:${hashColor(wip ? '' : c.email || c.author)}">` +
+      `<span class="bl-info"${first && !wip ? ` data-bsha="${sha}" title="${esc(c.summary)}\n${esc(c.author)} · ${esc(fmtDate(c.time))}"` : ''}>${info}</span>` +
+      `<span class="ln">${n + 1}</span><span class="code">${esc(text) || ' '}</span></div>`;
+  });
+  body.innerHTML = html || '<div class="diff-note">Arquivo vazio.</div>';
+}
+
+// ---------------------------------------------------------------- .gitignore
+
+const ignoreEscape = p => p.replace(/[\\*?[\]!#]/g, '\\$&').replace(/ $/, '\\ ');
+function ignoreItems(path) {
+  const name = baseName(path), ext = /\.[^./]+$/.exec(name)?.[0], dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : null;
+  return [
+    { header: 'Ignorar (.gitignore)' },
+    { label: `Ignorar ${name}`, icon: 'eye-off', action: () => ignorePattern('/' + ignoreEscape(path)) },
+    ext && ext !== name ? { label: `Ignorar todos os *${ext}`, icon: 'eye-off', action: () => ignorePattern('*' + ignoreEscape(ext)) } : null,
+    dir ? { label: `Ignorar a pasta ${dir}`, icon: 'eye-off', action: () => ignorePattern('/' + ignoreEscape(dir)) } : null,
+  ];
+}
+const ignorePattern = pattern => act('Atualizando .gitignore…', () => rpost('ignore', { pattern }),
+  { success: r => (r.already ? `“${pattern}” já estava no .gitignore.` : `Adicionado ao .gitignore: ${pattern}`) });
+
 function commitMenu(x, y, c) {
   const cur = S.state.head.branch, isHead = c.sha === S.state.head.sha, s7 = c.sha.slice(0, 7);
   const locals = (S.refs.get(c.sha) || []).filter(r => r.type === 'local' && !r.current);
@@ -1828,6 +2568,7 @@ function commitMenu(x, y, c) {
       if (await confirmDialog({ title: 'Reverter commit?', okText: 'Reverter', message: `Cria um novo commit que desfaz as alterações de ${b(s7)} — “${esc(c.subject)}”.` }))
         act('Revertendo…', () => rpost('revert', { sha: c.sha }), { success: 'Commit revertido.' });
     } },
+    ...rewriteItems(c),
     '-',
     { header: `Reset ${cur || 'HEAD'} para este commit` },
     { label: 'Soft — mantém as alterações preparadas', icon: 'reset', disabled: isHead, action: () => resetTo(c.sha, 'soft') },
@@ -1858,25 +2599,32 @@ function refMenu(x, y, type, name) {
     items.push({ header: `Branch local ${name}` });
     if (!br.current) {
       items.push({ label: `Checkout ${name}`, icon: 'check', action: () => doCheckout('local', name) });
-      if (cur) items.push({ label: `Merge ${name} em ${cur}`, icon: 'merge', action: () => doMerge(name) }, { label: `Rebase ${cur} sobre ${name}`, icon: 'rebase', action: () => doRebase(name) });
+      if (cur) items.push({ label: `Merge ${name} em ${cur}`, icon: 'merge', action: () => doMerge(name) },
+        { label: 'Merge com opções…', icon: 'merge', action: () => mergeDialog(name) },
+        { label: `Rebase ${cur} sobre ${name}`, icon: 'rebase', action: () => doRebase(name) });
     } else {
       items.push({ label: 'Pull', icon: 'pull', disabled: !br.upstream, action: () => doPull() }, { label: br.upstream ? 'Push' : 'Push (publicar branch)…', icon: 'push', action: () => doPush() });
     }
     items.push('-', { label: `Criar branch a partir de ${name}…`, icon: 'branch', action: () => createBranchDialog(name) },
       { label: 'Criar tag aqui…', icon: 'tag', action: () => createTagDialog(br.sha) },
       { label: br.upstream ? `Upstream: ${br.upstream}…` : 'Definir upstream…', icon: 'cloud', action: () => upstreamDialog(br) },
+      ...prMenuItems(br),
       '-', { label: 'Renomear…', icon: 'edit', action: () => renameBranchDialog(name) },
       { label: `Excluir ${name}…`, icon: 'trash', danger: true, disabled: br.current, action: () => deleteBranch(name) },
+      '-', ...visibilityItems('local', name, br.current),
       '-', { label: 'Copiar nome', icon: 'copy', action: () => copy(name) });
   } else if (type === 'remote') {
     const { remote, branch } = splitRemote(name);
     const local = st.branches.find(v => v.name === branch);
     items.push({ header: `Branch remoto ${name}` },
       { label: local ? `Checkout ${branch} (local já existe)` : `Checkout (cria ${branch} local)`, icon: 'check', action: () => doCheckout('remote', name, { local: branch }) });
-    if (cur) items.push({ label: `Merge ${name} em ${cur}`, icon: 'merge', action: () => doMerge(name) }, { label: `Rebase ${cur} sobre ${name}`, icon: 'rebase', action: () => doRebase(name) });
+    if (cur) items.push({ label: `Merge ${name} em ${cur}`, icon: 'merge', action: () => doMerge(name) },
+      { label: 'Merge com opções…', icon: 'merge', action: () => mergeDialog(name) },
+      { label: `Rebase ${cur} sobre ${name}`, icon: 'rebase', action: () => doRebase(name) });
     items.push({ label: 'Criar branch local a partir daqui…', icon: 'branch', action: () => createBranchDialog(name) },
       '-', { label: `Fetch de ${remote}`, icon: 'fetch', action: () => doFetch(remote) },
       { label: `Excluir ${branch} de ${remote}…`, icon: 'trash', danger: true, action: () => deleteRemoteBranch(remote, branch) },
+      '-', ...visibilityItems('remote', name),
       '-', { label: 'Copiar nome', icon: 'copy', action: () => copy(name) });
   } else if (type === 'tag') {
     const t = st.tags.find(v => v.name === name); if (!t) return;
@@ -1886,6 +2634,7 @@ function refMenu(x, y, type, name) {
       '-', ...remotes.map(r => ({ label: `Enviar tag para ${r}`, icon: 'push', action: () => pushTag(name, r) })),
       '-', { label: 'Excluir tag local…', icon: 'trash', danger: true, action: () => deleteTag(name) },
       ...remotes.map(r => ({ label: `Excluir tag de ${r}…`, icon: 'trash', danger: true, action: () => deleteTagRemote(name, r) })),
+      '-', ...visibilityItems('tag', name),
       '-', { label: 'Copiar nome', icon: 'copy', action: () => copy(name) });
   } else if (type === 'head') {
     items.push({ header: 'HEAD destacado' }, { label: 'Criar branch aqui…', icon: 'branch', action: () => createBranchDialog('HEAD') });
@@ -1899,6 +2648,9 @@ function remoteMenu(x, y, name) {
     { label: `Fetch de ${name}`, icon: 'fetch', disabled: r?.orphan, action: () => doFetch(name) },
     { label: 'Editar URL…', icon: 'edit', disabled: r?.orphan, action: () => editRemoteDialog(name) },
     { label: 'Copiar URL', icon: 'copy', disabled: !r?.url, action: () => copy(r.url) },
+    r?.webUrl ? { label: 'Abrir no navegador', icon: 'external', action: () => openUrl(r.webUrl) } : null,
+    r?.ssh && r.httpsUrl ? { label: r.account ? `Trocar para HTTPS (usar @${r.account.username})` : 'Trocar para HTTPS', icon: 'lock', action: () => remoteToHttps(name) } : null,
+    r?.host && !r.account ? { label: `Conectar conta de ${r.host}…`, icon: 'user', action: () => addAccountDialog({ host: r.host }) } : null,
     '-', { label: 'Remover remoto…', icon: 'trash', danger: true, disabled: r?.orphan, action: () => removeRemote(name) }]);
 }
 
@@ -1919,6 +2671,7 @@ function dropMenu(src, tgt, x, y) {
   const items = [{ header: `${src.name}  →  ${tLabel}` }];
   if (cur && tgt.type === 'local' && tgt.name === cur) {
     items.push({ label: `Merge ${src.name} em ${cur}`, icon: 'merge', action: () => doMerge(src.name) },
+      { label: 'Merge com opções…', icon: 'merge', action: () => mergeDialog(src.name) },
       { label: `Rebase ${cur} sobre ${src.name}`, icon: 'rebase', action: () => doRebase(src.name) });
   } else if (cur && src.type === 'local' && src.name === cur) {
     items.push({ label: `Rebase ${cur} sobre ${tLabel}`, icon: 'rebase', action: () => doRebase(tRef) });
@@ -2035,14 +2788,17 @@ async function settingsDialog() {
       options: [{ value: 'date', label: 'Por data (padrão)' }, { value: 'topo', label: 'Topológica (agrupa os commits de cada branch)' }] },
     { name: 'limit', label: 'Commits carregados por vez', type: 'select', value: String(settings.limit), options: ['300', '1000', '2000', '5000', '20000'] },
     { name: 'pullMode', label: 'Botão Pull faz', type: 'select', value: settings.pullMode,
-      options: [{ value: 'ff', label: 'Fast-forward se possível, senão merge' }, { value: 'ffonly', label: 'Somente fast-forward' }, { value: 'rebase', label: 'Rebase' }] }].filter(Boolean) });
+      options: [{ value: 'ff', label: 'Fast-forward se possível, senão merge' }, { value: 'ffonly', label: 'Somente fast-forward' }, { value: 'rebase', label: 'Rebase' }] },
+    { name: 'theme', label: 'Tema', type: 'select', value: settings.theme,
+      options: [{ value: 'dark', label: 'Escuro' }, { value: 'light', label: 'Claro' }, { value: 'system', label: 'Igual ao sistema' }] }].filter(Boolean) });
   if (!v) return;
   if ((v.name && v.name !== idt.name) || (v.email && v.email !== idt.email)) {
     try { await post('identity', { repo: S.repo, name: v.name, email: v.email, scope: v.scope || 'global' }); toast('Identidade salva.', 'ok'); } catch (e) { toastError(e); }
   }
   const reload = settings.order !== v.order || settings.limit !== +v.limit;
-  Object.assign(settings, { order: v.order, limit: +v.limit, pullMode: v.pullMode });
+  Object.assign(settings, { order: v.order, limit: +v.limit, pullMode: v.pullMode, theme: v.theme });
   saveSettings();
+  applyTheme();
   if (reload && S.repo) { S.limit = settings.limit; refresh({ log: true }); }
 }
 
@@ -2082,6 +2838,9 @@ function initKeys() {
     if (!S.repo || !S.state) return;
     if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); if (S.diff) closeDiff(); $('#search').focus(); $('#search').select(); return; }
     if (mod && e.key.toLowerCase() === 'b' && !inField) { e.preventDefault(); branchPicker(); return; }
+    if (mod && !inField && (e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'y')) {
+      e.preventDefault(); doUndo(e.key.toLowerCase() === 'y' || e.shiftKey); return;
+    }
     if (inField || S.diff) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'j' || e.key === 'k' || e.key === 'PageDown' || e.key === 'PageUp') {
       e.preventDefault();
@@ -2136,6 +2895,9 @@ function initToolbar() {
       '-', { label: 'Force push (com lease)…', icon: 'alert', danger: true, action: () => doPush({ force: true }) }]);
   };
   $('#tb-fetch').onclick = () => doFetch();
+  $('#tb-undo').onclick = () => doUndo(false);
+  $('#tb-redo').onclick = () => doUndo(true);
+  $('#graph-filter').addEventListener('click', e => { if (e.target.closest('[data-gf=clear]')) setGraphFilter({ hide: [], solo: [] }); });
   $('#tb-newbranch').onclick = () => createBranchDialog(S.state?.head.branch || 'HEAD');
   $('#tb-stash').onclick = () => (S.wipCount ? act('Guardando stash…', () => rpost('stash', { untracked: true }), { success: 'Alterações guardadas no stash.' }) : null);
   $('#tb-pop').onclick = () => S.state?.stashes[0] && stashOp('pop', S.state.stashes[0]);
@@ -2144,6 +2906,8 @@ function initToolbar() {
   $('#tb-activity').onclick = toggleActivity;
   $('#act-close').onclick = toggleActivity;
   $('#tb-settings').onclick = settingsDialog;
+  $('#tb-accounts').onclick = accountsDialog;
+  $('#tb-account').onclick = accountMenu;
   $('#opbanner').addEventListener('click', e => { const bt = e.target.closest('[data-op]'); if (bt) opAction(bt.dataset.op); });
   let st = 0;
   $('#search').addEventListener('input', e => { clearTimeout(st); st = setTimeout(() => runSearch(e.target.value), 140); });
@@ -2153,7 +2917,8 @@ function initToolbar() {
 }
 
 async function init() {
-  bgColor = getComputedStyle(document.documentElement).getPropertyValue('--bg-1').trim() || bgColor;
+  applyTheme();
+  matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (settings.theme === 'system') applyTheme(); });
   initPlatform(); initIcons(); initToolbar(); initSidebar(); initGraph(); initDetail(); initDiff(); initSplitters(); initKeys();
   renderTabs();
 
@@ -2167,6 +2932,7 @@ async function init() {
   const m = /#open=(.+)$/.exec(location.hash);
   if (m) history.replaceState(null, '', '/');
   const active = store.get('active', null);
+  loadAccounts();
   if (m) await openRepo(decodeURIComponent(m[1]));
   else if (active && S.tabs.some(t => t.path === active)) await activateTab(active);
   else if (S.tabs.length) await activateTab(S.tabs[0].path);
