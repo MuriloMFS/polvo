@@ -467,6 +467,10 @@ a:hover { text-decoration: underline; }
 .side-item.nested { padding-left: 42px; }
 /* pull requests / merge requests */
 .pr-item .ci { flex: none; display: inline-flex; color: var(--tx-3); }
+.wt-item .wt-br { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx-3); font-size: 11.5px; margin-left: auto; }
+.wt-item .wt-tag { flex: none; font-size: 10.5px; color: var(--tx-3); border: 1px solid var(--line-2); border-radius: 8px; padding: 0 5px; line-height: 15px; }
+.btn.toggle { color: var(--tx-2); }
+.btn.toggle.on { background: var(--accent-bg); border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--tx-strong); }
 .pr-item .ci-success { color: var(--add); }
 .pr-item .ci-failed { color: var(--del); }
 .pr-item .ci-running { color: #e2b340; animation: ci-pulse 1.4s ease-in-out infinite; }

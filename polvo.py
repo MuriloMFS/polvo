@@ -93,6 +93,8 @@ _ACT_LOCK = threading.Lock()
 _ACT_IDS = itertools.count(1)
 
 FRIENDLY = [
+    ('is already used by worktree', 'Esse branch já está aberto em outra worktree. Abra a worktree dele (barra lateral) ou escolha outro branch.'),
+    ('is already checked out at', 'Esse branch já está aberto em outra worktree. Abra a worktree dele (barra lateral) ou escolha outro branch.'),
     ('CONFLICT', 'Conflitos encontrados. Resolva os arquivos em conflito e depois continue.'),
     ('would be overwritten by', 'Suas alterações locais seriam sobrescritas. Faça commit ou stash antes.'),
     ('Please commit your changes or stash them', 'Faça commit ou stash das suas alterações antes.'),
@@ -919,7 +921,7 @@ def api_state(p):
         'status': {'staged': staged, 'unstaged': unstaged, 'conflicted': conflicted, 'truncated': truncated},
         'branches': branches, 'remotes': remotes, 'tags': tags, 'stashes': stashes,
         'statusSig': s1, 'refsSig': s2, 'undo': undo, 'redo': redo,
-        'identity': identity, 'account': account,
+        'identity': identity, 'account': account, 'worktrees': list_worktrees(R),
         'profile': public_profile(active_profile()), 'profileHint': profile_hint(R, remotes),
     }
 
@@ -997,6 +999,11 @@ def api_commit(p):
 DIFF_OPTS = ['--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/']
 
 
+def ws_opts(p):
+    """Ignorar espaços em branco no diff: 'all' (-w) ou 'change' (-b, só a quantidade)."""
+    return {'all': ['-w'], 'change': ['-b']}.get(p.get('ws') or '', [])
+
+
 def _diff_result(out):
     trunc = len(out) > MAX_DIFF
     if trunc:
@@ -1013,13 +1020,14 @@ def api_diff(p):
     old = p.get('oldPath') or None
     ctx = _int(p.get('context'), 3, 0, 100000)
     paths = [x for x in (old, path) if x]
+    ws = ws_opts(p)
     if p.get('base'):
-        return _diff_result(git(R, 'diff', *DIFF_OPTS, f'-U{ctx}', '-M', rev_arg(p.get('base')), sha, '--', *paths))
+        return _diff_result(git(R, 'diff', *DIFF_OPTS, *ws, f'-U{ctx}', '-M', rev_arg(p.get('base')), sha, '--', *paths))
     parents = git(R, 'rev-list', '--parents', '-n1', sha, '--').split()[1:]
     if parents:
-        out = git(R, 'diff', *DIFF_OPTS, f'-U{ctx}', '-M', parents[0], sha, '--', *paths)
+        out = git(R, 'diff', *DIFF_OPTS, *ws, f'-U{ctx}', '-M', parents[0], sha, '--', *paths)
     else:
-        out = git(R, 'show', '--format=', *DIFF_OPTS, f'-U{ctx}', sha, '--', *paths)
+        out = git(R, 'show', '--format=', *DIFF_OPTS, *ws, f'-U{ctx}', sha, '--', *paths)
     return _diff_result(out)
 
 
@@ -1030,7 +1038,7 @@ def api_wipdiff(p):
     old = p.get('oldPath') or None
     kind = p.get('kind')
     ctx = _int(p.get('context'), 3, 0, 100000)
-    opts = DIFF_OPTS + [f'-U{ctx}']
+    opts = DIFF_OPTS + ws_opts(p) + [f'-U{ctx}']
     if kind == 'staged':
         out = git(R, 'diff', '--cached', '-M', *opts, '--', *[x for x in (old, path) if x])
     elif kind == 'untracked':
@@ -1188,13 +1196,191 @@ def api_identity_set(p):
     return {'ok': True}
 
 
+# ---------------------------------------------------------------- worktrees
+
+def list_worktrees(R):
+    """Worktrees do repositório (a principal primeiro), como no `git worktree list --porcelain`."""
+    out = run_git(R, ['worktree', 'list', '--porcelain'], check=False)[1]
+    here = os.path.normcase(os.path.realpath(R))
+    res, cur = [], None
+    for line in out.splitlines() + ['']:
+        if not line:
+            if cur:
+                res.append(cur)
+            cur = None
+            continue
+        key, _, val = line.partition(' ')
+        if key == 'worktree':
+            cur = {'path': val, 'head': '', 'branch': None, 'detached': False, 'locked': False, 'prunable': False, 'bare': False}
+            cur['current'] = os.path.normcase(os.path.realpath(val)) == here
+        elif cur is not None:
+            if key == 'HEAD':
+                cur['head'] = val
+            elif key == 'branch':
+                cur['branch'] = val.replace('refs/heads/', '', 1)
+            elif key in ('detached', 'locked', 'prunable', 'bare'):
+                cur[key] = True
+    for i, w in enumerate(res):
+        w['main'] = i == 0
+        w['exists'] = os.path.isdir(w['path'])
+    return res
+
+
+def _worktree_path(R, path):
+    """Uma worktree deste repositório (pelo caminho), ou erro."""
+    want = os.path.normcase(os.path.realpath(os.path.expanduser(path or '')))
+    for w in list_worktrees(R):
+        if os.path.normcase(os.path.realpath(w['path'])) == want:
+            return w
+    raise GitError('Worktree não encontrada.')
+
+
+@route('POST', 'worktree-add')
+def api_worktree_add(p):
+    """Cria uma worktree: um branch existente (branch) ou um novo (new=True, a partir de start)."""
+    R = repo_path(p)
+    path = os.path.realpath(os.path.expanduser((p.get('path') or '').strip()))
+    if not p.get('path') or not os.path.isabs(path):
+        raise GitError('Informe a pasta da worktree.')
+    if os.path.exists(path) and os.listdir(path):
+        raise GitError('Essa pasta já existe e não está vazia.')
+    branch = rev_arg(p.get('branch'), 'nome de branch')
+    if p.get('new'):
+        start = rev_arg(p.get('start') or 'HEAD')
+        res = mutate(R, 'worktree', 'add', '-b', branch, path, start, timeout=600)
+    else:
+        res = mutate(R, 'worktree', 'add', path, branch, timeout=600)
+    res['path'] = path
+    return res
+
+
+@route('POST', 'worktree-remove')
+def api_worktree_remove(p):
+    R = repo_path(p)
+    w = _worktree_path(R, p.get('path'))
+    if w['main']:
+        raise GitError('A worktree principal não pode ser removida.')
+    if w['current']:
+        raise GitError('Abra outra worktree antes de remover esta.')
+    return mutate(R, 'worktree', 'remove', *(['--force'] if p.get('force') else []), w['path'])
+
+
+@route('POST', 'worktree-prune')
+def api_worktree_prune(p):
+    R = repo_path(p)
+    return mutate(R, 'worktree', 'prune', '-v')
+
+
+# ---------------------------------------------------------------- editor externo
+#
+# (id, nome, comandos de terminal, app do macOS, como abrir numa linha)
+EDITORS = [
+    ('vscode', 'VS Code', ['code'], ['Visual Studio Code'], 'goto'),
+    ('cursor', 'Cursor', ['cursor'], ['Cursor'], 'goto'),
+    ('windsurf', 'Windsurf', ['windsurf'], ['Windsurf'], 'goto'),
+    ('vscodium', 'VSCodium', ['codium'], ['VSCodium'], 'goto'),
+    ('zed', 'Zed', ['zed', 'zeditor'], ['Zed'], 'colon'),
+    ('sublime', 'Sublime Text', ['subl'], ['Sublime Text'], 'colon'),
+    ('idea', 'IntelliJ IDEA', ['idea', 'idea-ultimate', 'idea-community'], ['IntelliJ IDEA', 'IntelliJ IDEA CE', 'IntelliJ IDEA Ultimate'], 'jetbrains'),
+    ('webstorm', 'WebStorm', ['webstorm'], ['WebStorm'], 'jetbrains'),
+    ('pycharm', 'PyCharm', ['pycharm', 'charm', 'pycharm-community'], ['PyCharm', 'PyCharm CE'], 'jetbrains'),
+    ('studio', 'Android Studio', ['studio', 'android-studio'], ['Android Studio'], 'jetbrains'),
+    ('xcode', 'Xcode', ['xed'], ['Xcode'], 'xed'),
+]
+# CLIs que vêm dentro do app no macOS (funcionam mesmo sem "instalar o comando no PATH")
+MAC_CLI = {'vscode': 'Contents/Resources/app/bin/code', 'cursor': 'Contents/Resources/app/bin/cursor',
+           'windsurf': 'Contents/Resources/app/bin/windsurf', 'vscodium': 'Contents/Resources/app/bin/codium'}
+
+
+def _mac_app(names):
+    for root in ('/Applications', os.path.expanduser('~/Applications')):
+        for n in names:
+            path = os.path.join(root, f'{n}.app')
+            if os.path.isdir(path):
+                return path
+    return None
+
+
+def _editor_launcher(ed):
+    """(comando base, modo de linha) do editor, ou None se não estiver instalado."""
+    eid, _, clis, apps, mode = ed
+    for c in clis:
+        if shutil.which(c):
+            return [shutil.which(c)], mode
+    if IS_MAC:
+        app = _mac_app(apps)
+        if app:
+            cli = os.path.join(app, MAC_CLI.get(eid, ''))
+            if eid in MAC_CLI and os.path.isfile(cli):
+                return [cli], mode
+            return ['open', '-a', app], 'none'
+    return None
+
+
+def available_editors():
+    return [{'id': e[0], 'label': e[1]} for e in EDITORS if _editor_launcher(e)]
+
+
+def editor_args(base, mode, target, line):
+    if not line:
+        return base + [target]
+    if mode == 'goto':
+        return base + ['-g', f'{target}:{line}']
+    if mode == 'colon':
+        return base + [f'{target}:{line}']
+    if mode in ('jetbrains', 'xed'):
+        return base + ['--line', str(line), target]
+    return base + [target]
+
+
+@route('GET', 'editors')
+def api_editors(p):
+    s = load_app_settings()
+    return {'editors': available_editors(), 'editor': s['editor'], 'editorCmd': s['editorCmd']}
+
+
+@route('POST', 'open-editor')
+def api_open_editor(p):
+    """Abre o repositório, um arquivo dele (path, na linha line) ou uma das suas worktrees no editor escolhido."""
+    R = repo_path(p)
+    if p.get('worktree'):
+        target = _worktree_path(R, p['worktree'])['path']
+    elif p.get('path'):
+        target = safe_join(R, p['path'])
+    else:
+        target = R
+    line = _int(p.get('line'), 0, 0, 10 ** 7) or None
+    s = load_app_settings()
+    if s['editor'] == 'custom':
+        cmd = s['editorCmd'].strip()
+        if not cmd:
+            raise GitError('Defina o comando do editor em Preferências → Geral.')
+        parts = shlex.split(cmd, posix=not IS_WIN)
+        if any('{file}' in x for x in parts):
+            args = [x.replace('{file}', target).replace('{line}', str(line or 1)) for x in parts]
+        else:
+            args = parts + [target]
+        _spawn(args, cwd=R)
+        return {'ok': True, 'editor': parts[0]}
+    eds = [e for e in EDITORS if e[0] == s['editor']] or EDITORS
+    for ed in eds:
+        lau = _editor_launcher(ed)
+        if lau:
+            _spawn(editor_args(lau[0], lau[1], target, line), cwd=R)
+            return {'ok': True, 'editor': ed[1]}
+        if s['editor']:
+            raise GitError(f'{ed[1]} não foi encontrado. Escolha outro editor em Preferências → Geral.')
+    raise GitError('Nenhum editor encontrado (VS Code, Cursor, Zed, Sublime, IntelliJ…). Escolha um em Preferências → Geral.')
+
+
 # ---------------------------------------------------------------- preferências do sistema
 #
 # Valem para todos os perfis (tema, grafo, pull, auto-fetch…). O que é de cada perfil (contas,
 # autor dos commits, abas) fica no perfil; o que é de cada repositório, no .git/config dele.
 
 APP_SETTINGS_FILE = os.path.join(CONF_DIR, 'settings.json')
-APP_DEFAULTS = {'theme': 'sober', 'order': 'date', 'limit': 1000, 'pullMode': 'ff', 'autoFetch': 0, 'defaultBranch': 'main'}
+APP_DEFAULTS = {'theme': 'sober', 'order': 'date', 'limit': 1000, 'pullMode': 'ff', 'autoFetch': 0, 'defaultBranch': 'main',
+                'editor': '', 'editorCmd': ''}
 APP_CHOICES = {'theme': ('sober', 'vivid', 'light', 'system'), 'order': ('date', 'topo'),
                'limit': (300, 1000, 2000, 5000, 20000), 'pullMode': ('ff', 'ffonly', 'rebase')}
 
@@ -1204,6 +1390,10 @@ def _app_clean(key, val):
         if key == 'limit':
             val = _int(val, -1, -1, 10 ** 6)
         return val if val in APP_CHOICES[key] else None
+    if key == 'editor':
+        return val if val in ('', 'custom') or val in {e[0] for e in EDITORS} else None
+    if key == 'editorCmd':
+        return val.strip()[:400] if isinstance(val, str) else None
     if key == 'autoFetch':
         v = _int(val, -1, -1, 1000)
         return v if 0 <= v <= 60 else None

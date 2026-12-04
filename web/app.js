@@ -38,10 +38,10 @@ const store = {
 };
 // Preferências do SISTEMA (valem para todos os perfis; ficam no servidor, em settings.json) e
 // preferências de interface do perfil (modo do diff, lista de arquivos…), no armazenamento local.
-const APP_KEYS = ['theme', 'order', 'limit', 'pullMode', 'autoFetch', 'defaultBranch'];
+const APP_KEYS = ['theme', 'order', 'limit', 'pullMode', 'autoFetch', 'defaultBranch', 'editor', 'editorCmd'];
 const APP = (() => { try { return JSON.parse(document.querySelector('meta[name="polvo-settings"]')?.content || '{}'); } catch { return {}; } })();
-const APP_DEFAULTS = { theme: 'sober', order: 'date', limit: 1000, pullMode: 'ff', autoFetch: 0, defaultBranch: 'main' };
-const settings = Object.assign({ diffView: 'unified', diffCtx: 3, fileView: 'path', fileSort: 'path', syntax: true }, store.get('settings', {}), APP_DEFAULTS, APP);
+const APP_DEFAULTS = { theme: 'sober', order: 'date', limit: 1000, pullMode: 'ff', autoFetch: 0, defaultBranch: 'main', editor: '', editorCmd: '' };
+const settings = Object.assign({ diffView: 'unified', diffCtx: 3, fileView: 'path', fileSort: 'path', syntax: true, diffWs: '', wordDiff: true }, store.get('settings', {}), APP_DEFAULTS, APP);
 let appSaved = Object.fromEntries(APP_KEYS.map(k => [k, settings[k]]));
 const saveSettings = () => {
   const ui = { ...settings }; for (const k of APP_KEYS) delete ui[k];
@@ -1187,6 +1187,16 @@ function renderSidebar() {
     }
   }
 
+  const wts = st.worktrees || [];
+  if (wts.length) {
+    html += head('worktrees', 'folder', 'Worktrees', wts.length, `<button class="icon-btn xs" data-act="add-worktree" title="Nova worktree">${icon('plus', 13)}</button>`);
+    if (!collapsed('worktrees')) html += wts.filter(w => match(w.path + ' ' + (w.branch || ''))).map(w => {
+      const name = w.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+      const tag = w.main ? 'principal' : !w.exists || w.prunable ? 'sumiu' : '';
+      return `<div class="side-item wt-item${w.current ? ' current' : ''}" data-kind="wt" data-path="${esc(w.path)}" title="${esc(w.path)}${w.branch ? '\nbranch ' + esc(w.branch) : '\nHEAD destacado'}${w.current ? '\n(esta janela)' : '\nDuplo clique: abrir numa aba'}">` +
+        `${icon(w.current ? 'check' : 'folder', 13)}<span class="name">${esc(name)}</span><span class="wt-br">${esc(w.branch || (w.head || '').slice(0, 7))}</span>${tag ? `<span class="wt-tag">${tag}</span>` : ''}</div>`;
+    }).join('');
+  }
   html += prSectionHtml(head, match, collapsed);
 
   const tags = st.tags.filter(t => match(t.name)).sort((a, c) => natural(c.name, a.name));
@@ -1207,6 +1217,7 @@ function sideTarget(it) {
   if (k === 'remote') { const { remote, branch } = splitRemote(n); const x = st.remotes.find(r => r.name === remote)?.branches.find(y => y.name === branch); return x && { type: 'remote', name: n, sha: x.sha }; }
   if (k === 'tag') { const x = st.tags.find(y => y.name === n); return x && { type: 'tag', name: n, sha: x.sha }; }
   if (k === 'stash') { const x = st.stashes.find(y => String(y.index) === it.dataset.index); return x && { type: 'stash', name: x.ref, sha: x.sha, stash: x }; }
+  if (k === 'wt') { const x = (st.worktrees || []).find(y => y.path === it.dataset.path); return x && { type: 'wt', name: x.path, sha: x.head, wt: x }; }
   if (k === 'pr') { const x = S.prs?.prs?.find(y => String(y.number) === it.dataset.num); return x && { type: 'pr', name: prNum(x), sha: x.sha, pr: x }; }
   return null;
 }
@@ -1224,12 +1235,14 @@ function initSidebar() {
       else if (act === 'refresh-prs') loadPrs(true);
       else if (act === 'new-pr') createPrDialog();
       else if (act === 'connect-prs') addAccountDialog({ host: S.prs?.host });
+      else if (act === 'add-worktree') worktreeDialog();
       return;
     }
     const tg = e.target.closest('[data-toggle]');
     if (tg) { const k = tg.dataset.toggle; S.collapsed[k] = !S.collapsed[k]; store.set('collapsed', S.collapsed); renderSidebar(); return; }
     const it = e.target.closest('.side-item'); if (!it) return;
     const t = sideTarget(it); if (!t) return;
+    if (t.type === 'wt' && (t.wt.current || !S.index.has(t.sha))) return;
     if (t.type === 'pr' && !S.index.has(t.sha)) return toast(`O último commit de ${t.name} ainda não está no grafo. Faça fetch ou checkout do ${prKind()}.`, 'info');
     selectCommit(t.sha);
   });
@@ -1240,6 +1253,7 @@ function initSidebar() {
     else if (t.type === 'remote') doCheckout('remote', t.name, { local: splitRemote(t.name).branch });
     else if (t.type === 'stash') stashOp('apply', t.stash);
     else if (t.type === 'pr') prCheckout(t.pr);
+    else if (t.type === 'wt' && !t.wt.current && t.wt.exists) openRepo(t.wt.path);
   });
   list.addEventListener('contextmenu', e => {
     const sub = e.target.closest('.side-sub');
@@ -1249,6 +1263,7 @@ function initSidebar() {
     const t = sideTarget(it); if (!t) return;
     if (t.type === 'stash') stashMenu(e.clientX, e.clientY, t.stash);
     else if (t.type === 'pr') prMenu(e.clientX, e.clientY, t.pr);
+    else if (t.type === 'wt') worktreeMenu(e.clientX, e.clientY, t.wt);
     else refMenu(e.clientX, e.clientY, t.type, t.name);
   });
   list.addEventListener('dragstart', e => {
@@ -1399,6 +1414,9 @@ function paletteCommands() {
     { id: 'prs', label: 'Atualizar pull requests', icon: 'pr', when: repo && !!S.prs, run: () => loadPrs(true) },
     { id: 'cols', label: 'Mostrar ou esconder colunas do grafo…', icon: 'list', when: repo, run: () => columnsMenu(innerWidth / 2 - 110, 120) },
     { id: 'term', label: 'Abrir terminal na pasta do repositório', icon: 'terminal', when: repo, run: tb('tb-terminal') },
+    { id: 'editor', label: 'Abrir o repositório no editor', icon: 'edit', when: repo, run: () => openInEditor() },
+    { id: 'editor-file', label: `Abrir ${S.diff?.path ? fileBase(S.diff.path) : 'o arquivo'} no editor`, icon: 'edit', when: repo && !!S.diff?.path, run: () => openInEditor({ path: S.diff.path, line: firstChangedLine() }) },
+    { id: 'worktree', label: 'Nova worktree…', icon: 'folder-plus', when: repo, run: () => worktreeDialog() },
     { id: 'folder', label: 'Abrir a pasta no Finder', icon: 'folder', when: repo, run: tb('tb-folder') },
     { id: 'activity', label: 'Log de atividade (comandos git)', icon: 'activity', when: repo, run: tb('tb-activity') },
     { id: 'open', label: 'Abrir repositório…', icon: 'folder', hint: `${MOD}O`, run: openRepoDialog },
@@ -1516,6 +1534,68 @@ async function openPalette(mode = 'go') {
   list.addEventListener('click', e => { const it = e.target.closest('.pal-item'); if (it) run(+it.dataset.i); });
   paint();
   if (mode !== 'cmd') { files = await palLoadFiles(); if (back.isConnected) paint(); }
+}
+
+// ---------------------------------------------------------------- worktrees
+function worktreeMenu(x, y, w) {
+  const name = w.path.split(/[\\/]/).pop();
+  showMenu(x, y, [
+    { header: `Worktree ${name}` },
+    { label: w.current ? 'Esta é a janela atual' : 'Abrir numa aba', icon: 'repo', disabled: w.current || !w.exists, action: () => openRepo(w.path) },
+    { label: 'Abrir no editor', icon: 'edit', disabled: !w.exists, action: () => openInEditor({ worktree: w.path }) },
+    { label: 'Ver commit no grafo', icon: 'git-commit', disabled: !S.index.has(w.head), action: () => selectCommit(w.head) },
+    { label: 'Copiar caminho', icon: 'copy', action: () => copy(w.path) },
+    '-',
+    { label: 'Remover worktree…', icon: 'trash', danger: true, disabled: w.main || w.current, action: () => removeWorktree(w) },
+    { label: 'Limpar worktrees que sumiram (prune)', icon: 'reset', action: () => act('Limpando worktrees…', () => rpost('worktree-prune'), { success: 'Worktrees que não existem mais foram removidas da lista.' }) },
+  ]);
+}
+
+async function removeWorktree(w) {
+  const name = w.path.split(/[\\/]/).pop();
+  const cb = h('input', { type: 'checkbox' });
+  const m = openModal({ title: 'Remover worktree', content: h('div', { class: 'confirm-msg' },
+    h('div', { html: `Remover a worktree ${b(name)} (${esc(w.path)})? A pasta é apagada; o branch ${w.branch ? b(w.branch) + ' ' : ''}continua no repositório.` }),
+    h('label', { class: 'check', style: { marginTop: '12px' } }, cb, ' Remover mesmo com alterações não commitadas (--force)')),
+    buttons: [{ label: 'Cancelar', value: false, cls: 'ghost' }, { label: 'Remover', value: true, cls: 'danger' }] });
+  if (!await m.done) return;
+  const tab = S.tabs.find(t => t.path === w.path);
+  await act('Removendo worktree…', () => rpost('worktree-remove', { path: w.path, force: cb.checked }), { success: `Worktree ${name} removida.` });
+  if (tab) closeTab(tab.path);
+}
+
+async function worktreeDialog(branch) {
+  const st = S.state; if (!st) return;
+  const used = new Set((st.worktrees || []).map(w => w.branch).filter(Boolean));
+  const free = st.branches.filter(x => !used.has(x.name)).map(x => x.name).sort(natural);
+  const remoteOnly = st.remotes.flatMap(r => r.branches.map(x => ({ full: `${r.name}/${x.name}`, name: x.name }))).filter(x => !st.branches.some(y => y.name === x.name));
+  const start = branch && !st.branches.some(y => y.name === branch) ? branch : '';
+  const pick = branch && free.includes(branch) ? branch : start ? '__new__' : (free[0] || '__new__');
+  const parent = S.repo.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '');
+  const repoName = S.repo.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+  const slug = s => s.replace(/^[^/]+\//, '').replace(/[^A-Za-z0-9._-]+/g, '-');
+  const v = await promptDialog({ title: 'Nova worktree', okText: 'Criar worktree', width: 560,
+    message: 'Uma worktree é outra pasta com outro branch do mesmo repositório aberto ao mesmo tempo: dá para trabalhar em dois branches sem stash nem checkout.',
+    fields: [
+      { name: 'branch', label: 'Branch', type: 'select', value: pick, options: [...free.map(n => ({ value: n, label: n })),
+        ...remoteOnly.map(x => ({ value: 'r:' + x.full, label: `${x.full} (cria ${x.name} local)` })), { value: '__new__', label: '＋ Novo branch…' }] },
+      { name: 'newName', label: 'Nome do novo branch (se escolheu “Novo branch”)', value: start ? start.split('/').slice(1).join('/') : '', placeholder: 'ex.: feat/nova-tela' },
+      { name: 'path', label: 'Pasta da worktree', value: `${parent}/${repoName}-${slug(pick && pick !== '__new__' ? pick.replace(/^r:/, '') : 'nova')}`, browse: true, required: true,
+        hint: 'Normalmente ao lado da pasta do repositório.' },
+      { name: 'open', label: 'Abrir numa aba depois de criar', type: 'checkbox', value: true },
+    ],
+  });
+  if (!v) return;
+  let body;
+  if (v.branch === '__new__') {
+    if (!v.newName.trim()) return toast('Escreva o nome do novo branch.', 'warn');
+    body = { path: v.path, branch: v.newName.trim(), new: true, start: start || 'HEAD' };
+  } else if (v.branch.startsWith('r:')) {
+    const full = v.branch.slice(2);
+    body = { path: v.path, branch: full.split('/').slice(1).join('/'), new: true, start: full };
+  } else body = { path: v.path, branch: v.branch };
+  const r = await act('Criando worktree…', () => rpost('worktree-add', body), { success: x => `Worktree criada em ${x.path}` });
+  if (r && v.open) openRepo(r.path);
 }
 
 function columnsMenu(x, y) {
@@ -2177,6 +2257,7 @@ function fileMenu(x, y, ds) {
   if (kind !== 'untracked') items.push({ label: 'Histórico do arquivo', icon: 'history', action: () => fileHistory(path) });
   if (kind !== 'untracked' && kind !== 'conflicted' && ds.status !== 'D')
     items.push({ label: 'Blame — quem alterou cada linha', icon: 'blame', action: () => openBlame(path, kind ? '' : sha) });
+  if (ds.status !== 'D') items.push({ label: 'Abrir no editor', icon: 'edit', action: () => openInEditor({ path }) });
   items.push({ label: 'Abrir arquivo', icon: 'external', action: () => rpost('reveal', { path, open: true }).catch(toastError) },
     { label: 'Mostrar na pasta', icon: 'folder', action: () => rpost('reveal', { path }).catch(toastError) },
     { label: 'Copiar caminho', icon: 'copy', action: () => copy(path) });
@@ -2233,8 +2314,8 @@ async function loadDiff(keepScroll) {
     const ctx = settings.diffCtx;
     let res;
     if (d.kind === 'conflicted') res = await rget('conflict-file', { path: d.path });
-    else if (d.mode === 'commit') res = await rget('diff', { sha: d.sha, base: d.base || '', path: d.path, oldPath: d.oldPath, context: ctx });
-    else res = await rget('wipdiff', { kind: d.kind, path: d.path, oldPath: d.oldPath, context: ctx });
+    else if (d.mode === 'commit') res = await rget('diff', { sha: d.sha, base: d.base || '', path: d.path, oldPath: d.oldPath, context: ctx, ws: settings.diffWs });
+    else res = await rget('wipdiff', { kind: d.kind, path: d.path, oldPath: d.oldPath, context: ctx, ws: settings.diffWs });
     if (S.diff !== d || d.token !== token) return;
     d.res = res;
     if (d.kind === 'conflicted') renderConflict();
@@ -2263,7 +2344,12 @@ function renderDiffHeader() {
       h('span', null, `${settings.diffCtx >= 99999 ? 'arquivo todo' : settings.diffCtx + ' linhas'}`),
       h('button', { class: 'icon-btn xs', html: icon('plus', 12), onclick: () => setCtx(settings.diffCtx >= 10 ? settings.diffCtx + 10 : settings.diffCtx + 1) }),
       h('button', { class: 'btn xs ghost', title: 'Mostrar o arquivo inteiro', onclick: () => setCtx(settings.diffCtx >= 99999 ? 3 : 99999) }, settings.diffCtx >= 99999 ? 'contexto' : 'tudo'));
-    tools.append(seg, ctx);
+    const tog = (key, on, label, title) => h('button', { class: 'btn xs toggle' + (on ? ' on' : ''), title, onclick: () => {
+      settings[key] = key === 'diffWs' ? (settings.diffWs ? '' : 'all') : !settings[key]; saveSettings(); renderDiffHeader(); loadDiff(true);
+    } }, label);
+    tools.append(seg, ctx,
+      tog('diffWs', !!settings.diffWs, 'Ignorar espaços', 'Esconde mudanças que são só de espaços em branco e indentação (git diff -w)'),
+      tog('wordDiff', settings.wordDiff !== false, 'Palavras', 'Destaca cada palavra alterada dentro da linha'));
   }
   if (d.mode === 'wip') {
     if (d.kind === 'unstaged' || d.kind === 'untracked')
@@ -2276,6 +2362,7 @@ function renderDiffHeader() {
   if (!(d.mode === 'wip' && d.kind === 'untracked')) tools.append(ib('history', 'Histórico do arquivo', () => fileHistory(d.path)));
   if (!(d.mode === 'wip' && (d.kind === 'untracked' || d.kind === 'conflicted')) && d.status !== 'D')
     tools.append(ib('blame', 'Blame — quem alterou cada linha', () => openBlame(d.path, d.mode === 'commit' ? d.sha : '')));
+  if (d.status !== 'D') tools.append(ib('edit', 'Abrir no editor (na primeira linha alterada)', () => openInEditor({ path: d.path, line: firstChangedLine() })));
   tools.append(ib('external', 'Abrir arquivo no programa padrão', () => rpost('reveal', { path: d.path, open: true }).catch(toastError)), ib('x', 'Fechar (Esc)', () => closeDiff()));
   hd.append(h('div', { class: 'dh-file' }, h('span', { html: statusBadge(d.status || 'M') }),
     h('span', { class: 'dh-path', title: d.path, html: `<span class="fdir">${esc(d.path.slice(0, i + 1))}</span><b>${esc(d.path.slice(i + 1))}</b>${d.oldPath && d.oldPath !== d.path ? ` <span class="muted">← ${esc(d.oldPath)}</span>` : ''}` }),
@@ -2318,6 +2405,38 @@ function parseDiff(text) {
   return files;
 }
 
+// Diferença por palavras entre a linha antiga e a nova: devolve os trechos alterados de cada uma
+// ([[ini, fim], …] em caracteres), ou null quando quase tudo mudou (aí não vale destacar).
+function wordRanges(a, c) {
+  const tok = s => s.match(/[A-Za-z0-9_À-ÿ]+|\s+|[^A-Za-z0-9_À-ÿ\s]/g) || [];
+  const ta = tok(a), tc = tok(c), n = ta.length, m = tc.length;
+  if (!n || !m || n * m > 60000) return null;
+  const dp = new Uint16Array((n + 1) * (m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    dp[i * (m + 1) + j] = ta[i] === tc[j] ? dp[(i + 1) * (m + 1) + j + 1] + 1 : Math.max(dp[(i + 1) * (m + 1) + j], dp[i * (m + 1) + j + 1]);
+  const keepA = new Uint8Array(n), keepC = new Uint8Array(m);
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (ta[i] === tc[j]) { keepA[i++] = 1; keepC[j++] = 1; }
+    else if (dp[(i + 1) * (m + 1) + j] >= dp[i * (m + 1) + j + 1]) i++; else j++;
+  }
+  // trechos alterados; palavras alteradas separadas só por espaço viram um trecho só
+  const ranges = (toks, keep) => {
+    const out = [];
+    let pos = 0;
+    toks.forEach((t, i) => {
+      const extend = out.length && out[out.length - 1][1] === pos;
+      const bridge = keep[i] && extend && /^\s+$/.test(t) && i + 1 < toks.length && !keep[i + 1];
+      if (!keep[i] || bridge) { if (extend) out[out.length - 1][1] = pos + t.length; else out.push([pos, pos + t.length]); }
+      pos += t.length;
+    });
+    return out;
+  };
+  const ra = ranges(ta, keepA), rc = ranges(tc, keepC);
+  const size = rs => rs.reduce((s, r) => s + r[1] - r[0], 0);
+  if (size(ra) > a.length * 0.7 && size(rc) > c.length * 0.7) return null;
+  return [ra, rc];
+}
+
 function wordHl(hk) {
   if (hk._hl) return hk._hl;
   const hl = new Array(hk.lines.length), L = hk.lines;
@@ -2330,6 +2449,10 @@ function wordHl(hk) {
     for (let k = 0; k < Math.min(ds.length, as.length); k++) {
       const a = L[ds[k]].s, c = L[as[k]].s;
       if (a.length > 2000 || c.length > 2000) continue;
+      if (settings.wordDiff !== false) {
+        const wr = wordRanges(a, c);
+        if (wr) { if (wr[0].length) hl[ds[k]] = wr[0]; if (wr[1].length) hl[as[k]] = wr[1]; continue; }
+      }
       let p = 0; const mx = Math.min(a.length, c.length);
       while (p < mx && a[p] === c[p]) p++;
       let s = 0;
@@ -2377,13 +2500,15 @@ function sxLines(lines, lang) {
 }
 // Marca o trecho alterado [ini, fim) por cima do HTML já colorido, sem quebrar o aninhamento das tags.
 function sxMark(html, r) {
-  if (!r || r[1] <= r[0]) return html;
+  const rs = asRanges(r);
+  if (!rs.length) return html;
+  const inR = pos => rs.some(([a, b]) => pos >= a && pos < b);
   let pos = 0, out = '', inMark = false, m;
   const re = /<[^>]+>|&[#a-z0-9]+;|[^<&]/gi;
   while ((m = re.exec(html))) {
     const t = m[0];
     if (t[0] === '<') { out += inMark ? '</span>' + t + '<span class="wd">' : t; continue; }
-    const want = pos >= r[0] && pos < r[1];
+    const want = inR(pos);
     if (want && !inMark) { out += '<span class="wd">'; inMark = true; }
     else if (!want && inMark) { out += '</span>'; inMark = false; }
     out += t; pos++;
@@ -2408,18 +2533,34 @@ function codeLine(hk, li, r) {
   return sx != null ? sxMark(sx, r) : codeHtml(hk.lines[li].s, r);
 }
 
+// r: um trecho [ini, fim] ou vários [[ini, fim], …]
+const asRanges = r => (!r ? [] : Array.isArray(r[0]) ? r : [r]).filter(x => x[1] > x[0]);
 function codeHtml(s, r) {
-  if (!r || r[1] <= r[0]) return esc(s);
-  return esc(s.slice(0, r[0])) + '<span class="wd">' + esc(s.slice(r[0], r[1])) + '</span>' + esc(s.slice(r[1]));
+  const rs = asRanges(r);
+  if (!rs.length) return esc(s);
+  let out = '', pos = 0;
+  for (const [a, b] of rs) { out += esc(s.slice(pos, a)) + '<span class="wd">' + esc(s.slice(a, b)) + '</span>'; pos = b; }
+  return out + esc(s.slice(pos));
+}
+
+function firstChangedLine() {
+  const hk = S.diff?.files?.[0]?.hunks?.[0];
+  if (!hk) return 0;
+  let n = hk.newStart;
+  for (const L of hk.lines) { if (L.t === '+' || L.t === '-') return Math.max(1, n); if (L.t === ' ') n++; }
+  return hk.newStart || 0;
 }
 
 function renderDiffBody() {
   const d = S.diff, body = $('#diff-body');
   if (!d.files) return;
-  const canAct = d.mode === 'wip' && (d.kind === 'unstaged' || d.kind === 'staged');
+  // Com "ignorar espaços", o diff não bate com o arquivo: preparar trechos fica desligado (só o arquivo inteiro).
+  const canAct = d.mode === 'wip' && (d.kind === 'unstaged' || d.kind === 'staged') && !settings.diffWs;
   const split = settings.diffView === 'split';
   let html = '';
-  if (!d.files.length) html = `<div class="diff-note">${d.res?.diff ? '' : 'Sem diferenças de conteúdo (talvez só mudou a permissão do arquivo ou é uma pasta/submódulo).'}</div>`;
+  if (!d.files.length) html = `<div class="diff-note">${d.res?.diff ? '' : settings.diffWs
+    ? 'Só há mudanças de espaços em branco ou indentação neste arquivo (escondidas por “Ignorar espaços”).'
+    : 'Sem diferenças de conteúdo (talvez só mudou a permissão do arquivo ou é uma pasta/submódulo).'}</div>`;
   d.files.forEach((f, fi) => {
     const meta = [];
     if (f.isNew) meta.push('arquivo novo');
@@ -2436,6 +2577,8 @@ function renderDiffBody() {
     }
     const special = f.isNew || f.isDeleted;
     const pickable = canAct && !special && !split;
+    if (fi === 0 && settings.diffWs && d.mode === 'wip' && f.hunks.length)
+      html += '<div class="diff-hint">Ignorando espaços em branco: para preparar só partes do arquivo, desligue “Ignorar espaços”.</div>';
     if (fi === 0 && canAct && f.hunks.length) {
       html += `<div class="diff-hint">${special ? 'Arquivo novo/excluído: use os botões do topo para o arquivo inteiro.'
         : split ? 'Dica: na visão <b>Unificado</b> você pode clicar nas linhas para preparar só algumas.'
@@ -3445,6 +3588,7 @@ function refMenu(x, y, type, name) {
       { label: 'Criar tag aqui…', icon: 'tag', action: () => createTagDialog(br.sha) },
       { label: br.upstream ? `Upstream: ${br.upstream}…` : 'Definir upstream…', icon: 'cloud', action: () => upstreamDialog(br) },
       ...prMenuItems(br),
+      { label: br.current ? 'Nova worktree…' : `Nova worktree com ${name}…`, icon: 'folder-plus', action: () => worktreeDialog(br.current ? undefined : name) },
       '-', { label: 'Renomear…', icon: 'edit', action: () => renameBranchDialog(name) },
       { label: `Excluir ${name}…`, icon: 'trash', danger: true, disabled: br.current, action: () => deleteBranch(name) },
       '-', ...visibilityItems('local', name, br.current),
@@ -3574,6 +3718,7 @@ function repoMenu() {
     '-',
     { label: 'Mostrar pasta no gerenciador de arquivos', icon: 'folder', action: () => rpost('reveal').catch(toastError) },
     { label: 'Abrir terminal aqui', icon: 'terminal', action: () => rpost('terminal').catch(toastError) },
+    { label: 'Abrir no editor', icon: 'edit', action: () => openInEditor() },
     { label: 'Copiar caminho', icon: 'copy', action: () => copy(S.repo) },
     { label: 'Adicionar remoto…', icon: 'cloud', action: addRemoteDialog },
     '-',
@@ -3673,13 +3818,27 @@ async function openPrefs(section = 'general') {
       const af = h('input', { type: 'number', min: 0, max: 60, value: settings.autoFetch });
       af.onchange = () => { const v = Math.max(0, Math.min(60, Math.round(+af.value || 0))); af.value = v; setApp({ autoFetch: v }, restartAutoFetch); };
       const db = h('input', { type: 'text', value: settings.defaultBranch, spellcheck: 'false' });
+      const edSel = h('select', null, h('option', { value: settings.editor || '' }, '…'));
+      const edCmd = h('input', { type: 'text', value: settings.editorCmd || '', spellcheck: 'false', placeholder: 'ex.: code -g {file}:{line}' });
+      const edCmdRow = row('Comando do editor', edCmd, 'O caminho do arquivo vai no fim, ou onde estiver <code>{file}</code> (e <code>{line}</code> para a linha).');
+      edSel.onchange = () => { edCmdRow.hidden = edSel.value !== 'custom'; setApp({ editor: edSel.value }); };
+      edCmd.onchange = () => setApp({ editorCmd: edCmd.value.trim() });
       db.onchange = () => { const v = db.value.trim(); if (!v) { db.value = settings.defaultBranch; return; } setApp({ defaultBranch: v }); };
       body.append(title('Geral', 'Vale para todos os perfis'),
         row('Auto-fetch', af, 'Em minutos, de 0 a 60 (0 desliga). Busca todos os remotos do repositório aberto em segundo plano.'),
         row('Pull padrão', select('pullMode', [{ value: 'ff', label: 'Fast-forward se possível, senão merge' }, { value: 'ffonly', label: 'Somente fast-forward' }, { value: 'rebase', label: 'Rebase' }])),
         row('Ordem do grafo', select('order', [{ value: 'date', label: 'Por data' }, { value: 'topo', label: 'Topológica (agrupa os commits de cada branch)' }], reloadLog)),
         row('Commits no grafo', select('limit', [300, 1000, 2000, 5000, 20000], reloadLog), 'Quantos commits carregar por vez. Valores altos deixam repositórios grandes mais lentos.'),
-        row('Nome do branch padrão', db, 'Usado ao criar repositórios novos (git init).'));
+        row('Nome do branch padrão', db, 'Usado ao criar repositórios novos (git init).'),
+        row('Editor externo', edSel, 'Usado em “Abrir no editor” (arquivos, repositórios e worktrees).'), edCmdRow);
+      get('editors').then(r => {
+        edSel.innerHTML = '';
+        edSel.append(h('option', { value: '' }, r.editors.length ? `Automático (${r.editors[0].label})` : 'Automático (nenhum encontrado)'),
+          ...r.editors.map(e => h('option', { value: e.id }, e.label)), h('option', { value: 'custom' }, 'Outro comando…'));
+        edSel.value = settings.editor || '';
+        if (edSel.value !== (settings.editor || '')) edSel.value = '';
+        edCmdRow.hidden = settings.editor !== 'custom';
+      }).catch(() => {});
     } else if (section === 'appearance') {
       const cards = h('div', { class: 'th-cards' }, THEME_CHOICES.map(t => {
         const th = t.value === 'system' ? 'sober' : t.value, lanes = LANE_PALETTES[th];
@@ -3766,6 +3925,11 @@ function restartAutoFetch() {
 }
 
 async function settingsDialog() { return openPrefs('general'); }
+
+async function openInEditor(params = {}) {
+  try { const r = await rpost('open-editor', params); toast(`Abrindo no ${r.editor}…`, 'info', '', 2000); }
+  catch (e) { toast(e.message, 'err', e.detail || '', undefined, [{ label: 'Escolher editor', cls: 'primary', fn: () => openPrefs('general') }]); }
+}
 function initSplitters() {
   const sizes = store.get('sizes', {});
   for (const id of ['sidebar', 'detail']) if (sizes[id]) $('#' + id).style.width = sizes[id] + 'px';

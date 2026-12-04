@@ -45,12 +45,13 @@ O Polvo é um cliente Git com interface gráfica, no estilo do GitKraken, que ro
 | **Rebase interativo** | Reordenar (arrastando), editar mensagens (reword), juntar (squash/fixup) e excluir (drop) commits; atalhos no menu do commit para cada um |
 | **Staging** | Por arquivo, por **hunk** ou por **linha** (clique nas linhas; Shift+clique seleciona um intervalo); descartar arquivo, hunk ou linhas |
 | **Commit** | Resumo e descrição, contador de 72 caracteres, emendar o último commit (amend), rascunho salvo automaticamente |
-| **Diff** | Unificado ou lado a lado, **destaque de sintaxe** (TypeScript, Python, Kotlin, Swift, YAML…), destaque da parte alterada de cada linha, contexto ajustável ou arquivo inteiro, prévia de imagens antes/depois |
+| **Diff** | Unificado ou lado a lado, **destaque de sintaxe** (TypeScript, Python, Kotlin, Swift, YAML…), **palavra por palavra** (cada palavra alterada destacada), **ignorar espaços em branco**, **abrir no editor** (VS Code, Cursor, Zed, Sublime, IntelliJ, Android Studio, Xcode… direto na linha alterada), contexto ajustável ou arquivo inteiro, prévia de imagens antes/depois |
 | **Conflitos** | Editor de 3 painéis como o do GitKraken: **A (HEAD)** e **B (incoming)** lado a lado com uma caixa por conflito, e o **resultado** embaixo, colorido e editável à mão; aviso de merge/rebase/cherry-pick em andamento, Continuar / Pular / Abortar |
 | **Remotos** | Fetch, pull (fast-forward, só fast-forward ou rebase), push, publicar branch, force push com `--force-with-lease`, adicionar/editar/remover remotos |
 | **Vários commits** | `Ctrl/⌘+clique` e `Shift+clique` no grafo selecionam vários commits: juntar em um (squash), cherry-pick ou revert de todos de uma vez, copiar os SHAs e ver a diferença entre dois commits |
 | **Pull requests** | Lista de PRs/MRs abertos (GitHub e GitLab) com status do CI, criar PR/MR, checkout do branch de um PR (inclusive de fork) |
 | **Histórico** | Cherry-pick, revert, reset soft/mixed/hard, tags (criar, enviar, excluir), histórico de um arquivo, **blame** (quem alterou cada linha), busca por mensagem, autor, SHA ou branch |
+| **Worktrees** | Lista na barra lateral, criar a partir de um branch (existente, remoto ou novo), abrir numa aba com duplo clique, abrir no editor, remover e limpar as que sumiram |
 | **Stash** | Guardar (inclusive arquivos novos), aplicar, pop, excluir e ver o conteúdo |
 | **Paleta de comandos** | `Ctrl/⌘+P` para ir a qualquer branch, commit, arquivo, tag, PR ou aba (busca aproximada); `Ctrl/⌘+Shift+P` (ou `>`) para rodar qualquer ação |
 | **Geral** | Abas com vários repositórios, colunas do grafo que dá para esconder (engrenagem no cabeçalho), clonar, `git init`, abrir terminal ou pasta, adicionar arquivos ao `.gitignore` pelo menu, log com todos os comandos git executados, atualização automática quando algo muda no disco, tema escuro, claro ou igual ao sistema, ícone na barra de menus (macOS) |
@@ -214,7 +215,7 @@ Se você abre um repositório cujo servidor só tem conta em outro perfil, o Pol
 
 A engrenagem no canto superior direito (ou `Ctrl/⌘+,`) abre as **Preferências**, como no GitKraken. Elas são separadas em três níveis:
 
-- **Sistema** (valem para todos os perfis, em `settings.json`): **Geral** (auto-fetch, pull padrão, ordem do grafo, quantos commits carregar, nome do branch padrão) e **Aparência** (tema: *Escuro sóbrio*, o padrão, com cores sólidas e escuras; *Escuro vibrante*, o visual original; *Claro*; ou *Igual ao sistema*).
+- **Sistema** (valem para todos os perfis, em `settings.json`): **Geral** (auto-fetch, pull padrão, ordem do grafo, quantos commits carregar, nome do branch padrão, editor externo) e **Aparência** (tema: *Escuro sóbrio*, o padrão, com cores sólidas e escuras; *Escuro vibrante*, o visual original; *Claro*; ou *Igual ao sistema*).
 - **Perfil**: perfis e contas.
 - **Repositório**: nome e e-mail só daquele repositório e a conta usada nele.
 
@@ -280,7 +281,8 @@ polvo/
 │   ├── build_icons.py    # baixa do Lucide só os ícones usados e gera web/icons.js
 │   └── build_vendor.py   # baixa o highlight.js para web/vendor
 ├── tests/
-│   └── smoke_api.py      # teste de ponta a ponta da API em repositórios descartáveis
+│   ├── smoke_api.py      # teste de ponta a ponta da API em repositórios descartáveis
+│   └── ui/               # testes da interface com cliques de verdade (Chrome sem janela)
 └── docs/screenshots/
 ```
 
@@ -318,7 +320,11 @@ Não há etapa de build: é só editar e recarregar.
 1. Rode `python3 polvo.py --no-browser -v caminho/de/um/repo-de-teste` e abra o endereço mostrado no terminal.
 2. Alterou algo em `web/`? Recarregue a página (`F5`).
 3. Alterou o `polvo.py`? Reinicie o servidor.
-4. Antes de enviar, rode o teste da API: `python3 tests/smoke_api.py` (use `-v` para ver cada verificação). Ele cria repositórios descartáveis numa pasta temporária e não toca nos seus.
+4. Antes de enviar, rode os testes:
+   - **API:** `python3 tests/smoke_api.py` (use `-v` para ver cada verificação).
+   - **Interface:** `python3 tests/ui/run.py` (ou só algumas suítes: `python3 tests/ui/run.py grafo prs`). Abre a interface num Chrome sem janela e clica de verdade: grafo, alterações, conflitos, pull requests, perfis e preferências. Precisa do Node.js 22+ e do Google Chrome ou Chromium (ou `CHROME=/caminho/do/chrome`). Use `--prints pasta` para guardar prints das telas.
+
+   Os dois criam repositórios descartáveis numa pasta temporária e não tocam nos seus repositórios, nas suas configurações nem no Keychain.
 
 Use um repositório descartável para testar operações destrutivas. Pull requests e issues são bem-vindos.
 

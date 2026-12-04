@@ -611,6 +611,54 @@ try:
           lambda r: r['settings']['theme'] == 'vivid' and not r['fresh'])
     check('página já traz as preferências (sem piscar o tema)', (True, urllib.request.urlopen(BASE + '/').read().decode()),
           lambda r: 'name="polvo-settings" content="{&quot;theme&quot;: &quot;vivid&quot;' in r)
+    # ------------------------------------------------------------ diff ignorando espaços
+    wr(f'{E}/x.txt', '  x\n')
+    check('diff normal mostra mudança só de espaços', G('wipdiff', repo=E, path='x.txt'), lambda r: '+  x' in r['diff'])
+    check('ignorar espaços (-w) esconde essa mudança', G('wipdiff', repo=E, path='x.txt', ws='all'), lambda r: '+  x' not in r['diff'])
+    sh(E, 'checkout', '-q', '--', 'x.txt')
+
+    # ------------------------------------------------------------ worktrees
+    wt1 = os.path.join(W, 'wt-um')
+    check('lista a worktree principal no estado', G('state', repo=E),
+          lambda r: len(r['worktrees']) == 1 and r['worktrees'][0]['main'] and r['worktrees'][0]['current'])
+    check('cria worktree com branch novo', P('worktree-add', repo=E, path=wt1, branch='wt-feature', new=True),
+          lambda r: os.path.isdir(wt1) and sh(wt1, 'branch', '--show-current').strip() == 'wt-feature')
+    check('estado mostra as duas worktrees', G('state', repo=E),
+          lambda r: [(w['branch'], w['main'], w['current']) for w in r['worktrees']] == [('main', True, True), ('wt-feature', False, False)])
+    check('checkout de branch aberto em outra worktree dá mensagem clara', P('checkout', repo=E, ref='wt-feature'),
+          lambda r: 'outra worktree' in r['error'], expect_ok=False)
+    check('pasta existente com arquivos é recusada', P('worktree-add', repo=E, path=W, branch='x', new=True), expect_ok=False)
+    check('a worktree principal não pode ser removida', P('worktree-remove', repo=E, path=E), expect_ok=False)
+    check('a worktree aberta vê a outra como "current"', G('state', repo=wt1),
+          lambda r: [w['current'] for w in r['worktrees']] == [False, True])
+    check('remove a worktree', P('worktree-remove', repo=E, path=wt1),
+          lambda r: not os.path.exists(wt1) and len(G('state', repo=E)[1]['worktrees']) == 1)
+    check('limpa worktrees que sumiram (prune)', P('worktree-prune', repo=E))
+    sh(E, 'branch', '-q', '-D', 'wt-feature')
+
+    # ------------------------------------------------------------ abrir no editor (comando próprio)
+    fake_ed = os.path.join(W, 'editor.sh')
+    ed_out = os.path.join(W, 'editor.out')
+    wr(fake_ed, f'#!/bin/sh\nprintf "%s|" "$@" > "{ed_out}"\n')
+    os.chmod(fake_ed, 0o755)
+    check('lista os editores (com o escolhido)', G('editors', repo=None), lambda r: isinstance(r['editors'], list) and r['editor'] == '')
+    check('editor desconhecido é recusado', P('app-settings', repo=None, settings={'editor': 'notepad'}), expect_ok=False)
+    P('app-settings', repo=None, settings={'editor': 'custom', 'editorCmd': f'{fake_ed} --line {{line}} {{file}}'})
+
+    def editor_args_written():
+        for _ in range(50):
+            if os.path.exists(ed_out):
+                return open(ed_out).read()
+            time.sleep(0.1)
+        return ''
+    check('abre um arquivo no editor, na linha pedida', P('open-editor', repo=E, path='x.txt', line=7),
+          lambda r: editor_args_written() == f'--line|7|{os.path.realpath(os.path.join(E, "x.txt"))}|')
+    os.remove(ed_out)
+    check('abre o repositório inteiro', P('open-editor', repo=E),
+          lambda r: editor_args_written().endswith(f'{os.path.realpath(E)}|'))
+    check('não abre arquivo fora do repositório', P('open-editor', repo=E, path='../fora.txt'), expect_ok=False)
+    P('app-settings', repo=None, settings={'editor': '', 'editorCmd': ''})
+
     sh(E, 'config', 'user.email', 'so@aqui.test')
     check('identidade só do repositório pode ser apagada (volta a do perfil)', P('identity', repo=E, scope='local', clear=True),
           lambda r: not sh(E, 'config', '--local', '--list').count('user.email'))
