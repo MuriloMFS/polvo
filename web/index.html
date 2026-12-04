@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="polvo-token" content="__POLVO_TOKEN__">
+  <meta name="polvo-profile" content="__POLVO_PROFILE__">
+  <meta name="polvo-settings" content="__POLVO_SETTINGS__">
   <title>Polvo</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
@@ -12,8 +14,11 @@
 <div id="app">
   <header id="tabbar">
     <div class="brand"><img src="/icon.svg" alt=""><span>Polvo</span></div>
+    <button id="profile-btn" class="profile-btn" title="Perfil (trocar, criar, editar)" hidden><span class="pf-dot"></span><span class="pf-name"></span></button>
     <div id="tabs"></div>
     <button id="tab-add" class="icon-btn" data-icon="plus" title="Abrir repositório (Ctrl+O)"></button>
+    <span class="tabbar-gap"></span>
+    <button id="tab-prefs" class="icon-btn" data-icon="settings" title="Preferências (Ctrl+,)"></button>
   </header>
 
   <div id="toolbar" hidden>
@@ -59,14 +64,16 @@
       <button id="tb-folder" class="icon-btn" data-icon="folder" title="Abrir pasta no gerenciador de arquivos"></button>
       <button id="tb-activity" class="icon-btn" data-icon="activity" title="Log de atividades (comandos git executados)"></button>
       <button id="tb-accounts" class="icon-btn" data-icon="user" title="Contas (GitHub, GitLab)"></button>
-      <button id="tb-settings" class="icon-btn" data-icon="settings" title="Configurações"></button>
+      <button id="tb-settings" class="icon-btn" data-icon="settings" title="Preferências (Ctrl+,)"></button>
     </div>
   </div>
 
   <div id="opbanner" hidden></div>
+  <div id="profile-hint" hidden></div>
 
   <main id="main">
     <div id="welcome" hidden></div>
+    <div id="prefs" hidden></div>
 
     <div id="workspace" hidden>
       <aside id="sidebar">
@@ -86,6 +93,7 @@
             <div class="h-author"><span class="col-resize left" data-col="author"></span>Autor</div>
             <div class="h-date"><span class="col-resize left" data-col="date"></span>Data</div>
             <div class="h-sha"><span class="col-resize left" data-col="sha"></span>SHA</div>
+            <button class="h-cols icon-btn xs" id="cols-btn" data-icon="settings" title="Mostrar ou esconder colunas"></button>
           </div>
           <div id="graph-filter" hidden></div>
           <div id="graph-scroll" tabindex="0">
@@ -131,6 +139,8 @@
 <div id="menu-layer"></div>
 <div id="modal-layer"></div>
 <div id="toasts"></div>
+<script src="/icons.js"></script>
+<script src="/vendor/highlight.min.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

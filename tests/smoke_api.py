@@ -52,6 +52,21 @@ FAKE_USERS = {
 }
 
 
+PR_SHAS = {}  # número do PR -> sha do head (preenchido quando o repositório de teste é criado)
+FAKE_PRS = {}
+CREATED = []
+FAKE_MR = {'iid': 3, 'title': 'Ajusta rotas', 'web_url': 'https://gitlab.com/me/trip/-/merge_requests/3',
+           'author': {'username': 'pessoal'}, 'source_branch': 'rotas', 'target_branch': 'develop', 'sha': 'abc',
+           'draft': False, 'source_project_id': 1, 'target_project_id': 1, 'state': 'opened', 'updated_at': '2026-11-01T10:00:00Z'}
+
+
+def fake_pr(n, ref, sha, fork=False, draft=False):
+    return {'number': n, 'title': f'PR {n}', 'html_url': f'https://github.com/octo/site/pull/{n}', 'user': {'login': 'ana'},
+            'draft': draft, 'state': 'open', 'updated_at': '2026-11-01T10:00:00Z',
+            'head': {'ref': ref, 'sha': sha, 'repo': {'full_name': 'fork/site' if fork else 'octo/site'}},
+            'base': {'ref': 'main', 'repo': {'full_name': 'octo/site'}}}
+
+
 class FakeApi(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -74,6 +89,49 @@ class FakeApi(BaseHTTPRequestHandler):
         if path == '/user/repos':
             return self.send_json(200, [{'name': 'site', 'full_name': 'octo/site', 'private': False,
                                          'clone_url': f'https://{host}/octo/site.git', 'html_url': f'https://{host}/octo/site'}])
+        # --- pull requests (GitHub, octo/site) e merge requests (GitLab, me/trip)
+        if path == '/repos/octo/site':
+            return self.send_json(200, {'full_name': 'octo/site', 'default_branch': 'main'})
+        if path == '/repos/octo/site/pulls':
+            return self.send_json(200, list(FAKE_PRS.values()))
+        m = re.match(r'^/repos/octo/site/pulls/(\d+)$', path)
+        if m and int(m.group(1)) in FAKE_PRS:
+            return self.send_json(200, FAKE_PRS[int(m.group(1))])
+        m = re.match(r'^/repos/octo/site/commits/(\w+)/(status|check-runs)$', path)
+        if m:
+            sha, what = m.groups()
+            if what == 'status':
+                return self.send_json(200, {'state': 'success', 'total_count': 1} if sha == PR_SHAS.get(5) else {'state': 'pending', 'total_count': 0})
+            return self.send_json(200, {'check_runs': [{'status': 'in_progress'}] if sha == PR_SHAS.get(7) else []})
+        if path == '/projects/me%2Ftrip':
+            return self.send_json(200, {'path_with_namespace': 'me/trip', 'default_branch': 'develop'})
+        if path == '/projects/me%2Ftrip/merge_requests':
+            return self.send_json(200, [FAKE_MR])
+        if path == '/projects/me%2Ftrip/merge_requests/3':
+            return self.send_json(200, {**FAKE_MR, 'head_pipeline': {'status': 'failed'}})
+        self.send_json(404, {'message': 'not found'})
+
+    def do_POST(self):
+        _, prov, host, rest = self.path.split('/', 3)
+        tok = self.headers.get('PRIVATE-TOKEN') or (self.headers.get('Authorization') or '').replace('Bearer ', '')
+        if not FAKE_USERS.get((prov, host, tok)):
+            return self.send_json(401, {'message': '401 Unauthorized'})
+        body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
+        path = '/' + rest.split('?')[0]
+        if path == '/repos/octo/site/pulls':
+            if body.get('head') == 'existe':
+                return self.send_json(422, {'message': 'Validation Failed',
+                                            'errors': [{'message': 'A pull request already exists for octo:existe.'}]})
+            CREATED.append(body)
+            return self.send_json(201, {'number': 9, 'title': body['title'], 'html_url': 'https://github.com/octo/site/pull/9',
+                                        'user': {'login': 'octo'}, 'draft': body.get('draft'), 'state': 'open',
+                                        'head': {'ref': body['head'], 'sha': 'x', 'repo': {'full_name': 'octo/site'}},
+                                        'base': {'ref': body['base'], 'repo': {'full_name': 'octo/site'}}})
+        if path == '/projects/grp%2Fcore/merge_requests':
+            return self.send_json(403, {'error': 'insufficient_scope', 'scope': 'api'})
+        if path == '/projects/me%2Ftrip/merge_requests':
+            CREATED.append(body)
+            return self.send_json(201, {**FAKE_MR, 'iid': 4, 'title': body['title'], 'source_branch': body['source_branch']})
         self.send_json(404, {'message': 'not found'})
 
     def send_json(self, code, obj):
@@ -277,6 +335,52 @@ try:
           expect_ok=False)
     check('plano desde a raiz', G('rebase-plan', base='ROOT'), lambda r: r['commits'][0]['message'] == 'init')
 
+    # ------------------------------------------------------------ vários commits selecionados
+    for i in (1, 2, 3, 4):
+        wr(f'{A}/m{i}.txt', f'{i}\n')
+        sh(A, 'add', '.')
+        sh(A, 'commit', '-qm', f'm{i}')
+    m = {i: head(A, f'HEAD~{4 - i}') for i in (1, 2, 3, 4)}
+    check('multi-info: seguidos podem virar squash', G('multi-info', shas=f'{m[2]},{m[3]}'),
+          lambda r: r['squash']['ok'] and r['squash']['after'] == 1 and not r['squash']['published']
+          and r['squash']['messages'] == ['m2', 'm3'] and all(c['inHead'] for c in r['commits']))
+    check('multi-info: com buraco no meio não pode', G('multi-info', shas=f'{m[1]},{m[3]}'),
+          lambda r: not r['squash']['ok'] and 'seguidos' in r['squash']['reason'])
+    check('squash de 2 commits no meio do histórico', P('squash', shas=[m[2], m[3]], message='m2+m3\n\ncorpo'),
+          lambda r: subjects(A, 3) == ['m4', 'm2+m3', 'm1'] and all(os.path.exists(f'{A}/m{i}.txt') for i in (1, 2, 3, 4)))
+    check('squash aparece no desfazer', (True, state()), lambda r: r['undo']['label'] == 'Squash de 2 commits')
+    check('desfazer squash', P('undo'), lambda r: subjects(A, 4) == ['m4', 'm3', 'm2', 'm1'])
+    check('squash de 3 commits até o HEAD (ordem da seleção não importa)', P('squash', shas=[m[4], m[2], m[3]], message='m2-4'),
+          lambda r: subjects(A, 2) == ['m2-4', 'm1'])
+    P('undo')
+    check('squash sem mensagem junta as mensagens', P('squash', shas=[m[3], m[4]]),
+          lambda r: sh(A, 'log', '-1', '--format=%B').strip() == 'm3\n\nm4')
+    P('undo')
+    sh(A, 'push', '-q', 'origin', 'HEAD:refs/heads/publicado')
+    check('multi-info avisa quando os commits já estão no remoto', G('multi-info', shas=f'{m[2]},{m[3]}'),
+          lambda r: r['squash']['ok'] and r['squash']['published'])
+    sh(A, 'push', '-q', 'origin', ':publicado')
+    check('compare entre dois commits', G('compare', base=m[1], sha=m[3]),
+          lambda r: sorted(f['path'] for f in r['files']) == ['m2.txt', 'm3.txt'] and r['ahead'] == 2 and r['behind'] == 0)
+    check('diff de um arquivo entre dois commits', G('diff', base=m[1], sha=m[3], path='m3.txt'), lambda r: '+3' in r['diff'])
+    cur = state()['head']['branch']
+    sh(A, 'checkout', '-q', '-b', 'cp', m[1])
+    for x in ('x1', 'x2'):
+        wr(f'{A}/{x}.txt', x)
+        sh(A, 'add', '.')
+        sh(A, 'commit', '-qm', x)
+    x1, x2 = head(A, 'HEAD~1'), head(A)
+    sh(A, 'checkout', '-q', cur)
+    check('multi-info: commits de outro branch não estão no HEAD', G('multi-info', shas=f'{x1},{x2}'),
+          lambda r: not any(c['inHead'] for c in r['commits']) and not r['squash']['ok'])
+    check('cherry-pick de vários commits', P('cherry-pick', shas=[x1, x2]), lambda r: subjects(A, 3) == ['x2', 'x1', 'm4'])
+    check('desfazer cherry-pick de vários', P('undo'), lambda r: head(A) == m[4])
+    check('revert de vários commits', P('revert', shas=[m[4], m[3]]),
+          lambda r: subjects(A, 2) == ['Revert "m3"', 'Revert "m4"'] and not os.path.exists(f'{A}/m3.txt'))
+    check('desfazer revert de vários', P('undo'), lambda r: head(A) == m[4])
+    check('rejeita lista vazia', P('cherry-pick', shas=[]), expect_ok=False)
+    sh(A, 'branch', '-q', '-D', 'cp')
+
     # ------------------------------------------------------------ stash (inclusive arquivos novos)
     wr(f'{A}/f.txt', 'stash\n')
     wr(f'{A}/u.txt', 'u')
@@ -364,8 +468,152 @@ try:
     check('log de atividade não mostra token', G('activity', repo=os.path.realpath(A)),
           lambda r: r['items'] and not any('glpat' in json.dumps(i) or 'ghp_' in json.dumps(i) or 'credential' in i['cmd'] for i in r['items']))
     check('open-url só aceita https', P('open-url', repo=None, url='javascript:alert(1)'), expect_ok=False)
+
+    # ------------------------------------------------------------ pull requests / merge requests
+    site = os.path.join(W, 'site.git')
+    sh(W, 'init', '-q', '--bare', '-b', 'main', site)
+    D = os.path.join(W, 'd')
+    sh(W, 'clone', '-q', site, D)
+    wr(f'{D}/s.txt', 's\n')
+    sh(D, 'add', '.')
+    sh(D, 'commit', '-qm', 'site')
+    sh(D, 'push', '-q', 'origin', 'main')
+    for br in ('feat', 'existe'):
+        sh(D, 'checkout', '-q', '-b', br, 'main')
+        wr(f'{D}/{br}.txt', br)
+        sh(D, 'add', '.')
+        sh(D, 'commit', '-qm', br)
+        sh(D, 'push', '-q', 'origin', br)
+    sh(D, 'checkout', '-q', '-b', 'fork-work', 'main')
+    wr(f'{D}/fork.txt', 'fork')
+    sh(D, 'add', '.')
+    sh(D, 'commit', '-qm', 'do fork')
+    fork_sha = head(D)
+    sh(D, 'push', '-q', 'origin', 'fork-work:refs/pull/7/head')  # PR de fork: só existe como refs/pull/N/head
+    sh(D, 'checkout', '-q', 'main')
+    sh(D, 'branch', '-q', '-D', 'feat', 'existe', 'fork-work')
+    sh(D, 'checkout', '-q', '-b', 'so-local')
+    sh(D, 'checkout', '-q', 'main')
+    sh(D, 'fetch', '-q', 'origin')
+    # O remoto "parece" o GitHub (para casar com a conta), mas o git usa a pasta local.
+    sh(D, 'remote', 'set-url', 'origin', 'https://github.com/octo/site.git')
+    sh(D, 'config', f'url.{site}.insteadOf', 'https://github.com/octo/site.git')
+    PR_SHAS[5] = head(D, 'origin/feat')
+    PR_SHAS[7] = fork_sha
+    FAKE_PRS[5] = fake_pr(5, 'feat', PR_SHAS[5])
+    FAKE_PRS[7] = fake_pr(7, 'trabalho', fork_sha, fork=True, draft=True)
+    prs = check('lista PRs do GitHub com CI e branch padrão', G('pr-list', repo=D),
+                lambda r: r['available'] and r['provider'] == 'github' and r['defaultBranch'] == 'main' and r['project'] == 'octo/site'
+                and [(x['number'], x['source'], x['ci'], x['fork'], x['draft']) for x in r['prs']]
+                == [(5, 'feat', 'success', False, False), (7, 'trabalho', 'running', True, True)])
+    check('lista de PRs não expõe o token', (True, prs), lambda r: 'ghp_' not in json.dumps(r))
+    check('cria pull request', P('pr-create', repo=D, source='feat', target='main', title='Nova tela', body='corpo', draft=True),
+          lambda r: r['pr']['number'] == 9 and CREATED[-1] == {'title': 'Nova tela', 'head': 'feat', 'base': 'main', 'body': 'corpo', 'draft': True})
+    check('PR de branch que não está no remoto pede push antes', P('pr-create', repo=D, source='so-local', target='main', title='x'),
+          lambda r: 'push' in r['error'], expect_ok=False)
+    check('PR repetido dá mensagem clara', P('pr-create', repo=D, source='existe', target='main', title='x'),
+          lambda r: 'Já existe' in r['error'], expect_ok=False)
+    check('PR sem título é recusado', P('pr-create', repo=D, source='feat', target='main', title=' '), expect_ok=False)
+    check('checkout do PR do mesmo repositório usa o branch dele', P('pr-checkout', repo=D, number=5),
+          lambda r: state(D)['head']['branch'] == 'feat' and head(D) == PR_SHAS[5])
+    check('checkout de PR de fork cria pr/N', P('pr-checkout', repo=D, number=7),
+          lambda r: state(D)['head']['branch'] == 'pr/7' and head(D) == fork_sha)
+    check('checkout do PR pode ser desfeito', P('undo', repo=D), lambda r: state(D)['head']['branch'] == 'feat')
+    check('lista MRs do GitLab (CI vem do MR)', G('pr-list', remote='pes'),
+          lambda r: r['available'] and r['provider'] == 'gitlab' and r['defaultBranch'] == 'develop'
+          and r['prs'][0]['number'] == 3 and r['prs'][0]['ci'] == 'failed')
+    sh(A, 'update-ref', 'refs/remotes/pes/rotas2', 'HEAD')
+    check('cria merge request no GitLab (rascunho vira "Draft:")',
+          P('pr-create', remote='pes', source='rotas2', target='develop', title='Rotas', draft=True, removeSource=True, squash=True),
+          lambda r: r['pr']['number'] == 4 and CREATED[-1]['title'] == 'Draft: Rotas' and CREATED[-1]['remove_source_branch'] and CREATED[-1]['squash'])
+    sh(A, 'update-ref', 'refs/remotes/emp/feat', 'HEAD')
+    check('token do GitLab sem escopo api explica como resolver', P('pr-create', remote='emp', source='feat', target='main', title='x'),
+          lambda r: 'escopo "api"' in r['error'], expect_ok=False)
+    check('repositório sem conta: PRs indisponíveis, com motivo', G('pr-list', repo=B),
+          lambda r: not r['available'] and r['reason'])
     check('remove conta e o token', P('account-remove', repo=None, id=emp['id']),
           lambda r: emp['id'] not in open(os.path.join(conf, 'tokens.json')).read() and len(G('accounts', repo=None)[1]['accounts']) == 2)
+
+    # ------------------------------------------------------------ perfis
+    prof0 = check('perfil "Padrão" criado com as contas existentes', G('profiles', repo=None),
+                  lambda r: len(r['profiles']) == 1 and r['profiles'][0]['name'] == 'Padrão' and r['profiles'][0]['migrated']
+                  and set(r['profiles'][0]['accounts']) == {pes['id'], gh['id']})
+    padrao = prof0['profiles'][0]['id']
+    check('conta removida sai do perfil', (True, prof0), lambda r: emp['id'] not in r['profiles'][0]['accounts'])
+    trab = check('cria o perfil Trabalho', P('profile-save', repo=None, name='Trabalho', commitName='Murilo Trab',
+                                             commitEmail='m@trab.test', accounts=[gh['id'], 'id-que-nao-existe']),
+                 lambda r: r['profile']['accounts'] == [gh['id']] and r['profile']['color'] != prof0['profiles'][0]['color'])['profile']
+    check('nome repetido é recusado', P('profile-save', repo=None, name='trabalho'), expect_ok=False)
+    check('e-mail inválido é recusado', P('profile-save', repo=None, name='X', commitEmail='sem-arroba'), expect_ok=False)
+    check('página traz o perfil ativo', (True, urllib.request.urlopen(BASE + '/').read().decode()),
+          lambda r: f'name="polvo-profile" content="{padrao}"' in r)
+    E = os.path.join(W, 'e')
+    sh(W, 'init', '-q', '-b', 'main', E)
+    sh(E, 'remote', 'add', 'pes', 'https://gitlab.com/me/trip.git')
+    check('troca para Trabalho', P('profile-switch', repo=None, id=trab['id']), lambda r: G('ping', repo=None)[1]['profile'] == trab['id'])
+    check('Contas mostra só as do perfil (as outras à parte)', G('accounts', repo=None),
+          lambda r: [a['id'] for a in r['accounts']] == [gh['id']] and [(a['id'], a['profiles']) for a in r['others']] == [(pes['id'], ['Padrão'])])
+    check('remoto de servidor sem conta no perfil: sem conta e com dica do outro perfil', G('state', repo=E),
+          lambda r: r['remotes'][0]['account'] is None and r['profileHint'] and r['profileHint']['id'] == padrao
+          and r['profileHint']['remote'] == 'pes' and r['profile']['id'] == trab['id'])
+    check('PRs do GitLab indisponíveis no perfil sem a conta', G('pr-list', repo=E), lambda r: not r['available'])
+    check('identidade do repositório vem do perfil', G('state', repo=E),
+          lambda r: r['identity'] == {'name': 'Murilo Trab', 'email': 'm@trab.test', 'source': 'profile'})
+    wr(f'{E}/x.txt', 'x\n')
+    P('stage-all', repo=E)
+    check('commit sai com o nome/e-mail do perfil', P('commit', repo=E, message='primeiro'),
+          lambda r: sh(E, 'log', '-1', '--format=%an <%ae> / %cn <%ce>').strip() == 'Murilo Trab <m@trab.test> / Murilo Trab <m@trab.test>')
+    check('…sem mexer no git config do repositório', (True, sh(E, 'config', '--local', '--list')), lambda r: 'user.' not in r)
+    sh(E, 'config', 'user.name', 'Local')
+    sh(E, 'config', 'user.email', 'local@repo.test')
+    wr(f'{E}/y.txt', 'y\n')
+    P('stage-all', repo=E)
+    check('user.email do próprio repositório tem prioridade sobre o perfil', P('commit', repo=E, message='segundo'),
+          lambda r: 'm@trab.test' not in sh(E, 'log', '-1', '--format=%ae %ce') and state(E)['identity']['source'] == 'repo')
+    # (o teste roda com GIT_AUTHOR_EMAIL=t@t no ambiente, que o git põe acima do user.email local)
+    author_before = sh(E, 'log', '-1', '--format=%an <%ae>').strip()
+    sh(E, 'config', '--unset', 'user.email')
+    sh(E, 'config', '--unset', 'user.name')
+    check('amend mantém o autor original e o perfil vira o committer', P('commit', repo=E, message='segundo!', amend=True),
+          lambda r: sh(E, 'log', '-1', '--format=%an <%ae> / %ce').strip() == f'{author_before} / m@trab.test')
+    P('open', repo=None, path=E)
+    check('recentes do Trabalho têm o repositório aberto nele', G('recent', repo=None),
+          lambda r: [x['path'] for x in r['recent']] == [os.path.realpath(E)])
+    P('profile-switch', repo=None, id=padrao)
+    check('recentes do Padrão não mudam', G('recent', repo=None), lambda r: os.path.realpath(E) not in [x['path'] for x in r['recent']])
+    check('no Padrão a conta do GitLab volta a valer', G('state', repo=E),
+          lambda r: r['remotes'][0]['account']['id'] == pes['id'] and r['profileHint'] is None)
+    check('não exclui o perfil ativo', P('profile-delete', repo=None, id=padrao), expect_ok=False)
+    P('profile-save', repo=None, id=padrao, name='Padrão', accounts=[pes['id']])
+    check('exclui perfil e as contas que só ele usava', P('profile-delete', repo=None, id=trab['id'], removeAccounts=True),
+          lambda r: r['removedAccounts'] == [gh['id']] and [a['id'] for a in G('accounts', repo=None)[1]['accounts']] == [pes['id']]
+          and gh['id'] not in open(os.path.join(conf, 'tokens.json')).read()
+          and not os.path.exists(os.path.join(conf, 'profiles', trab['id'])))
+    # migração de uma instalação antiga (sem profiles.json): tudo vai para o "Padrão"
+    os.remove(os.path.join(conf, 'profiles.json'))
+    with open(os.path.join(conf, 'recent.json'), 'w') as fh:
+        json.dump([B], fh)
+    check('migração: recria o Padrão com as contas e os recentes de antes', G('recent', repo=None),
+          lambda r: [x['path'] for x in r['recent']] == [B] and G('profiles', repo=None)[1]['profiles'][0]['accounts'] == [pes['id']])
+
+    check('lista os arquivos do repositório (paleta de comandos)', G('files', repo=E),
+          lambda r: 'x.txt' in r['files'] and not r['truncated'])
+
+    # ------------------------------------------------------------ preferências do sistema
+    check('preferências do sistema começam no padrão (tema sóbrio)', G('app-settings', repo=None),
+          lambda r: r['fresh'] and r['settings']['theme'] == 'sober' and r['settings']['autoFetch'] == 0)
+    check('salva preferências do sistema', P('app-settings', repo=None, settings={'theme': 'vivid', 'autoFetch': 5, 'limit': 2000, 'defaultBranch': 'trunk'}),
+          lambda r: r['settings']['theme'] == 'vivid' and r['settings']['autoFetch'] == 5 and r['settings']['limit'] == 2000)
+    check('valores inválidos são recusados', P('app-settings', repo=None, settings={'theme': 'neon'}), expect_ok=False)
+    check('auto-fetch acima de 60 é recusado', P('app-settings', repo=None, settings={'autoFetch': 90}), expect_ok=False)
+    check('branch padrão inválido é recusado', P('app-settings', repo=None, settings={'defaultBranch': 'a..b'}), expect_ok=False)
+    check('preferências valem para todos os perfis', (P('profile-save', repo=None, name='Outro'), G('app-settings', repo=None))[1],
+          lambda r: r['settings']['theme'] == 'vivid' and not r['fresh'])
+    check('página já traz as preferências (sem piscar o tema)', (True, urllib.request.urlopen(BASE + '/').read().decode()),
+          lambda r: 'name="polvo-settings" content="{&quot;theme&quot;: &quot;vivid&quot;' in r)
+    sh(E, 'config', 'user.email', 'so@aqui.test')
+    check('identidade só do repositório pode ser apagada (volta a do perfil)', P('identity', repo=E, scope='local', clear=True),
+          lambda r: not sh(E, 'config', '--local', '--list').count('user.email'))
 finally:
     api_srv.shutdown()
     srv.terminate()

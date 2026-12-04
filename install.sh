@@ -111,19 +111,41 @@ EOF
   make_icns "$APP/Contents/Resources/polvo.icns"
 }
 
+# Comando de instalação do pacote certo para a distribuição: linux_pkg "<debian/ubuntu>" "<fedora>" "<arch>"
+linux_pkg() {
+  local id=""
+  [[ -r /etc/os-release ]] && id="$(. /etc/os-release; echo " ${ID:-} ${ID_LIKE:-} ")"
+  case "$id" in
+    *" debian "*|*" ubuntu "*) echo "sudo apt install $1" ;;
+    *" fedora "*|*" rhel "*|*" centos "*) echo "sudo dnf install $2" ;;
+    *" arch "*|*" manjaro "*) echo "sudo pacman -S $3" ;;
+    *) echo "instale: $1 (nomes do Debian/Ubuntu; no Fedora: $2; no Arch: $3)" ;;
+  esac
+}
+
 install_linux() {
-  local BIN="$HOME/.local/bin" APPS="$HOME/.local/share/applications" ICONS="$HOME/.local/share/icons/hicolor/scalable/apps"
+  local BIN="$HOME/.local/bin" APPS="$HOME/.local/share/applications" ICONS="$HOME/.local/share/icons/hicolor"
   if [[ "${1:-}" == "--uninstall" ]]; then
-    rm -f "$BIN/polvo" "$APPS/polvo.desktop" "$ICONS/polvo.svg"
+    rm -f "$BIN/polvo" "$APPS/polvo.desktop" "$ICONS/scalable/apps/polvo.svg" "$ICONS/256x256/apps/polvo.png"
     update-desktop-database "$APPS" 2>/dev/null || true
     echo "Polvo desinstalado (a pasta $DIR e suas configurações em ~/.config/polvo foram mantidas)."
     return
   fi
 
-  mkdir -p "$BIN" "$APPS" "$ICONS"
-  chmod +x "$DIR/polvo.py"
+  mkdir -p "$BIN" "$APPS" "$ICONS/scalable/apps" "$ICONS/256x256/apps"
+  chmod +x "$DIR/polvo.py" "$DIR/linux-app.py"
   ln -sf "$DIR/polvo.py" "$BIN/polvo"
-  cp "$DIR/web/icon.svg" "$ICONS/polvo.svg"
+  cp "$DIR/web/icon.svg" "$ICONS/scalable/apps/polvo.svg"
+  cp "$DIR/web/icon.png" "$ICONS/256x256/apps/polvo.png"
+
+  # Janela nativa (GTK + WebKitGTK) quando disponível; senão, janela do Chrome/Chromium em modo app.
+  local EXEC NATIVE=0
+  if python3 "$DIR/linux-app.py" --check >/dev/null 2>&1; then
+    NATIVE=1
+    EXEC="python3 \"$DIR/linux-app.py\" %f"
+  else
+    EXEC="\"$DIR/polvo.py\" --idle-exit 300 %f"
+  fi
 
   cat > "$APPS/polvo.desktop" <<EOF
 [Desktop Entry]
@@ -131,7 +153,7 @@ Type=Application
 Name=Polvo
 GenericName=Cliente Git
 Comment=Cliente Git visual local (estilo GitKraken)
-Exec="$DIR/polvo.py" --idle-exit 300 %f
+Exec=$EXEC
 Icon=polvo
 Terminal=false
 Categories=Development;RevisionControl;
@@ -140,11 +162,25 @@ StartupNotify=true
 StartupWMClass=Polvo
 EOF
   update-desktop-database "$APPS" 2>/dev/null || true
+  gtk-update-icon-cache -f -t "$ICONS" >/dev/null 2>&1 || true
 
   echo "Pronto!"
-  echo "  • No terminal, dentro de um repositório:  polvo"
-  echo "  • Ou procure \"Polvo\" no menu de aplicativos."
-  case ":$PATH:" in *":$BIN:"*) ;; *) echo "  (Aviso: $BIN não está no seu PATH; abra um novo terminal ou adicione-o ao ~/.zshrc.)";; esac
+  echo "  • Procure \"Polvo\" no menu de aplicativos (ele aparece na barra de tarefas com o ícone do Polvo)."
+  echo "  • Ou no terminal, dentro de um repositório:  polvo"
+  if [[ -e /etc/NIXOS ]]; then
+    echo "  • NixOS: para a janela própria e o chaveiro, prefira o pacote Nix, que já traz GTK, WebKitGTK, git e secret-tool:"
+    echo "      nix profile install path:$DIR      (ou adicione o flake do Polvo à sua configuração; veja o README)"
+  elif [[ $NATIVE == 1 ]]; then
+    echo "  • Janela própria (GTK + WebKitGTK). Fechar a janela encerra o Polvo."
+  else
+    echo "  • Sem WebKitGTK: o Polvo abre numa janela do Chrome/Chromium. Para a janela própria, instale e rode o install.sh de novo:"
+    echo "      $(linux_pkg 'python3-gi gir1.2-webkit2-4.1' 'python3-gobject webkit2gtk4.1' 'python-gobject webkit2gtk-4.1')"
+  fi
+  if ! command -v secret-tool >/dev/null && [[ ! -e /etc/NIXOS ]]; then
+    echo "  • Para guardar os tokens das contas no chaveiro do sistema (GNOME Keyring/KWallet) em vez de num arquivo:"
+    echo "      $(linux_pkg libsecret-tools libsecret libsecret)"
+  fi
+  case ":$PATH:" in *":$BIN:"*) ;; *) echo "  (Aviso: $BIN não está no seu PATH; abra um novo terminal ou adicione-o ao ~/.bashrc / ~/.zshrc.)";; esac
 }
 
 if [[ "${1:-}" != "--uninstall" ]]; then

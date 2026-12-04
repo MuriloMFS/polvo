@@ -1,8 +1,13 @@
 'use strict';
 
 const TOKEN = document.querySelector('meta[name="polvo-token"]').content;
-const ROW_H = 30, LANE_W = 18, NODE_R = 9, GPAD = 10, MAX_GRAPH_W = 420;
-const LANE_COLORS = ['#15a0bf', '#1f6ff2', '#8e3fd6', '#c517b6', '#e0306f', '#d93b2b', '#f26b2e', '#e8b92e', '#7bc638', '#2ec99a'];
+const ROW_H = 28, LANE_W = 22, NODE_R = 10, GPAD = 12, MAX_GRAPH_W = 460;
+const LANE_PALETTES = {
+  vivid: ['#15a0bf', '#1f6ff2', '#8e3fd6', '#c517b6', '#e0306f', '#d93b2b', '#f26b2e', '#e8b92e', '#7bc638', '#2ec99a'],
+  sober: ['#3a93b4', '#3d6cc4', '#7d4bb8', '#a53c8c', '#b34560', '#b0563f', '#bc7639', '#b39b40', '#62994a', '#3b9a80'],
+  light: ['#137f99', '#1f5fd0', '#7a35bb', '#a8179b', '#c4265d', '#bd3324', '#d15a22', '#b88a12', '#5b9a24', '#1f9a76'],
+};
+let LANE_COLORS = LANE_PALETTES.sober;
 const laneColor = i => LANE_COLORS[((i % LANE_COLORS.length) + LANE_COLORS.length) % LANE_COLORS.length];
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -15,71 +20,41 @@ const MOD = IS_MAC ? '⌘' : 'Ctrl';
 const baseName = p => String(p).replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
 const tildePath = p => String(p).replace(/^(\/home\/[^/]+|\/Users\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)/, '~');
 
+// Cada perfil tem o seu armazenamento local (abas, preferências, larguras, rascunhos…).
+const PROFILE = (document.querySelector('meta[name="polvo-profile"]')?.content || '').replace(/^__.*__$/, '') || 'default';
+const STORE_PREFIX = `polvo.p:${PROFILE}.`;
+(function migrateLegacyStore() {
+  // Na primeira vez com perfis, o que estava salvo vai para o primeiro perfil que abrir (o "Padrão").
+  try {
+    if (localStorage.getItem('polvo.legacyMigrated')) return;
+    const legacy = Object.keys(localStorage).filter(k => k.startsWith('polvo.') && !k.startsWith('polvo.p:') && k !== 'polvo.legacyMigrated');
+    for (const k of legacy) if (localStorage.getItem(STORE_PREFIX + k.slice(6)) == null) localStorage.setItem(STORE_PREFIX + k.slice(6), localStorage.getItem(k));
+    localStorage.setItem('polvo.legacyMigrated', PROFILE);
+  } catch {}
+})();
 const store = {
-  get(k, d) { try { const v = localStorage.getItem('polvo.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { try { localStorage.setItem('polvo.' + k, JSON.stringify(v)); } catch {} },
+  get(k, d) { try { const v = localStorage.getItem(STORE_PREFIX + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(STORE_PREFIX + k, JSON.stringify(v)); } catch {} },
 };
-const settings = Object.assign({ order: 'date', limit: 1000, pullMode: 'ff', diffView: 'unified', diffCtx: 3, theme: 'dark', fileView: 'path', fileSort: 'path' }, store.get('settings', {}));
-const saveSettings = () => store.set('settings', settings);
+// Preferências do SISTEMA (valem para todos os perfis; ficam no servidor, em settings.json) e
+// preferências de interface do perfil (modo do diff, lista de arquivos…), no armazenamento local.
+const APP_KEYS = ['theme', 'order', 'limit', 'pullMode', 'autoFetch', 'defaultBranch'];
+const APP = (() => { try { return JSON.parse(document.querySelector('meta[name="polvo-settings"]')?.content || '{}'); } catch { return {}; } })();
+const APP_DEFAULTS = { theme: 'sober', order: 'date', limit: 1000, pullMode: 'ff', autoFetch: 0, defaultBranch: 'main' };
+const settings = Object.assign({ diffView: 'unified', diffCtx: 3, fileView: 'path', fileSort: 'path', syntax: true }, store.get('settings', {}), APP_DEFAULTS, APP);
+let appSaved = Object.fromEntries(APP_KEYS.map(k => [k, settings[k]]));
+const saveSettings = () => {
+  const ui = { ...settings }; for (const k of APP_KEYS) delete ui[k];
+  store.set('settings', ui);
+  const patch = {};
+  for (const k of APP_KEYS) if (settings[k] !== appSaved[k]) patch[k] = settings[k];
+  if (!Object.keys(patch).length) return Promise.resolve();
+  Object.assign(appSaved, patch);
+  return post('app-settings', { settings: patch }).then(r => { appSaved = { ...r.settings }; }).catch(e => toastError(e));
+};
 
-const ICONS = {
-  pull: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
-  push: '<path d="M12 21V9"/><path d="m7 14 5-5 5 5"/><path d="M5 3h14"/>',
-  fetch: '<path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5"/>',
-  branch: '<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
-  merge: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
-  rebase: '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="18" r="3"/><path d="M6 9v6"/><path d="M18 15V9a3 3 0 0 0-3-3h-4"/><path d="m13 3-2.5 3 2.5 3"/>',
-  stash: '<rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
-  pop: '<rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h2"/><path d="M20 8v11a2 2 0 0 1-2 2h-2"/><path d="m9 15 3-3 3 3"/><path d="M12 12v9"/>',
-  search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
-  terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
-  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
-  'folder-plus': '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6M9 13h6"/>',
-  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
-  activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
-  plus: '<path d="M12 5v14M5 12h14"/>',
-  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
-  tree: '<rect x="3" y="3" width="7" height="5" rx="1"/><rect x="13" y="10" width="8" height="4" rx="1"/><rect x="13" y="17" width="8" height="4" rx="1"/><path d="M6.5 8v11H13M6.5 12H13"/>',
-  sort: '<path d="M7 4v16"/><path d="m4 17 3 3 3-3"/><path d="M14 5h6l-6 6h6"/><path d="M14 20l3-7 3 7M15 18h4"/>',
-  pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
-  'arrow-right': '<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>',
-  'caret-down': '<path d="m6 9 6 6 6-6"/>',
-  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
-  minus: '<path d="M5 12h14"/>',
-  x: '<path d="M18 6 6 18M6 6l12 12"/>',
-  trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/>',
-  check: '<path d="M20 6 9 17l-5-5"/>',
-  cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.7-9h1.8a4.5 4.5 0 1 1 0 9Z"/>',
-  laptop: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/>',
-  tag: '<path d="M12 2H2v10l9.3 9.3a1 1 0 0 0 1.4 0l8.6-8.6a1 1 0 0 0 0-1.4Z"/><circle cx="7" cy="7" r="1.5"/>',
-  copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
-  'chevron-down': '<path d="m6 9 6 6 6-6"/>',
-  'chevron-up': '<path d="m18 15-6-6-6 6"/>',
-  'chevron-right': '<path d="m9 18 6-6-6-6"/>',
-  'arrow-up': '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
-  alert: '<path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/>',
-  info: '<circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
-  'git-commit': '<circle cx="12" cy="12" r="3"/><line x1="3" y1="12" x2="9" y2="12"/><line x1="15" y1="12" x2="21" y2="12"/>',
-  history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>',
-  reset: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
-  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
-  cherry: '<circle cx="7" cy="17" r="4"/><circle cx="17" cy="15" r="4"/><path d="M7 13c0-5 3-9 9-10"/><path d="M17 11c-.5-3-1-5.5-1-8"/>',
-  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
-  repo: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5z"/><path d="M6.5 17A2.5 2.5 0 0 0 4 19.5 2.5 2.5 0 0 0 6.5 22H20v-5"/>',
-  globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20"/>',
-  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
-  external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
-  home: '<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
-  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
-  redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h3"/>',
-  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
-  'eye-off': '<path d="M9.9 4.2A10 10 0 0 1 12 4c6.5 0 10 8 10 8a17 17 0 0 1-2.2 3.2"/><path d="M6.6 6.6A17 17 0 0 0 2 12s3.5 8 10 8a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="m2 2 20 20"/>',
-  solo: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/>',
-  blame: '<path d="M4 6h10M4 12h10M4 18h10"/><circle cx="19" cy="6" r="1.5"/><circle cx="19" cy="12" r="1.5"/><circle cx="19" cy="18" r="1.5"/>',
-  list: '<path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/>',
-  grip: '<circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>',
-  squash: '<path d="m7 4 5 5 5-5"/><path d="m7 20 5-5 5 5"/><path d="M4 12h16"/>',
-};
+// Ícones do Lucide (web/icons.js, gerado por tools/build_icons.py).
+const ICONS = window.POLVO_ICONS || {};
 function icon(name, size = 16, cls = '') {
   return `<svg class="ic ${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
 }
@@ -112,7 +87,7 @@ function relTime(ts) {
   return rtf.format(Math.round(d / (86400 * 365)), 'year');
 }
 const dtf = new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-const fmtDate = ts => dtf.format(new Date(ts * 1000)).replace(',', '');
+const fmtDate = ts => dtf.format(new Date(ts * 1000)).replace(/,?\s+(\d{2}:\d{2})$/, ' @ $1');
 
 function initials(name) {
   const p = String(name || '?').replace(/[<>()[\]"']/g, '').trim().split(/\s+/).filter(Boolean);
@@ -157,7 +132,7 @@ const S = {
   selected: null, detailCache: new Map(), diff: null, limit: settings.limit,
   search: { q: '', hits: [], set: null, cur: -1 },
   collapsed: store.get('collapsed', {}), sideFilter: '', drafts: {}, amend: false, opPrefilled: null,
-  vFirst: -1, vLast: -1, refsW: store.get('refsW', 190), colW: store.get('colW', {}), drag: null,
+  vFirst: -1, vLast: -1, refsW: store.get('refsW', 190), colW: store.get('colW', {}), colHidden: store.get('colHidden', {}), drag: null, multi: new Set(), anchor: null, multiInfo: null, prs: null, prsAt: 0, prBy: new Map(), prsError: '', prsLoading: false,
 };
 
 function toast(msg, type = 'info', detail = '', ms, actions = []) {
@@ -177,10 +152,12 @@ function toast(msg, type = 'info', detail = '', ms, actions = []) {
 function toastError(e) {
   console.error(e);
   const d = e.detail || '', actions = [];
-  if (/Please tell me who you are|empty ident name/i.test(d)) actions.push({ label: 'Configurar nome e e-mail', cls: 'primary', fn: settingsDialog });
+  if (/Please tell me who you are|empty ident name/i.test(d)) actions.push({ label: 'Definir nome e e-mail do perfil', cls: 'primary', fn: () => profileDialog(S.profile) });
   if (/\[rejected\]|fetch first|non-fast-forward/i.test(d) && /push/i.test(e.cmd)) actions.push({ label: 'Fazer pull agora', cls: 'primary', fn: () => doPull() });
   if (/no tracking information|has no upstream/i.test(d)) actions.push({ label: 'Publicar branch (push)', cls: 'primary', fn: () => doPush() });
   if (/could not read Username|terminal prompts disabled|Authentication failed|HTTP Basic: Access denied|Invalid username or password/i.test(d)) {
+    const hint = S.state?.profileHint;
+    if (hint) actions.push({ label: `Trocar para o perfil ${hint.name}`, cls: 'primary', fn: () => switchProfile(hint.id) });
     const host = authHost(d);
     actions.push({ label: host ? `Conectar conta de ${host}` : 'Conectar conta', cls: 'primary', fn: () => addAccountDialog({ host }) });
   }
@@ -194,7 +171,8 @@ function toastError(e) {
 
 function menuButton(it, active) {
   const btn = h('button', { class: 'menu-item' + (it.danger ? ' danger' : '') + (active ? ' kbd' : ''), disabled: !!it.disabled },
-    it.icon ? h('span', { html: icon(it.icon, 14) }) : h('span', { class: 'ic-space' }),
+    it.color ? h('span', { class: 'pf-dot sm', style: { background: it.color } }, (it.initial || '').toUpperCase())
+      : it.icon ? h('span', { html: icon(it.icon, 14) }) : h('span', { class: 'ic-space' }),
     h('span', { class: 'menu-label' }, it.label), it.hint ? h('span', { class: 'menu-hint' }, it.hint) : null);
   btn.addEventListener('click', () => { closeMenu(); it.action?.(); });
   return btn;
@@ -303,8 +281,17 @@ function setBusy(label) {
   else { busyN = Math.max(0, busyN - 1); if (!busyN) $('#sb-busy').hidden = true; }
 }
 
+function btnWorking(btn, on) {
+  if (!btn) return;
+  const n = Math.max(0, (+btn.dataset.working || 0) + (on ? 1 : -1));
+  btn.dataset.working = n;
+  btn.classList.toggle('working', n > 0);
+  if (n > 0 && !btn.querySelector('.tb-spin')) btn.querySelector('.ic')?.insertAdjacentHTML('beforebegin', '<span class="tb-spin" aria-hidden="true"></span>');
+  if (!n) btn.querySelectorAll('.tb-spin').forEach(x => x.remove());
+}
+
 async function act(label, fn, { success, onError, btn } = {}) {
-  setBusy(label); btn?.classList.add('working');
+  setBusy(label); btnWorking(btn, true);
   let ok = false, res;
   try {
     res = await fn(); ok = true;
@@ -313,7 +300,7 @@ async function act(label, fn, { success, onError, btn } = {}) {
     if (res?.warning) toast(res.warning, 'warn');
   } catch (e) {
     if (!(onError && await onError(e))) toastError(e);
-  } finally { setBusy(null); btn?.classList.remove('working'); }
+  } finally { setBusy(null); btnWorking(btn, false); }
   await refresh({ forceDiff: true });
   refreshActivity();
   return ok ? (res || true) : null;
@@ -334,7 +321,8 @@ function renderTabs() {
 
 function resetRepoState() {
   Object.assign(S, { state: null, log: null, commits: [], rows: [], index: new Map(), refs: new Map(), hasWip: false, wipCount: 0,
-    selected: null, detailCache: new Map(), search: { q: '', hits: [], set: null, cur: -1 }, amend: false, opPrefilled: null, vFirst: -1 });
+    selected: null, detailCache: new Map(), search: { q: '', hits: [], set: null, cur: -1 }, amend: false, opPrefilled: null, vFirst: -1,
+    multi: new Set(), anchor: null, multiInfo: null, prs: null, prsAt: 0, prBy: new Map(), prsError: '', prsLoading: false });
   if (S.diff) closeDiff(true);
   $('#search').value = ''; $('#search-count').textContent = '';
   $('#detail').innerHTML = ''; $('#side-list').innerHTML = ''; $('#rows').innerHTML = '';
@@ -342,6 +330,7 @@ function resetRepoState() {
 
 function showWorkspace(on) {
   $('#workspace').hidden = !on; $('#toolbar').hidden = !on; $('#welcome').hidden = on;
+  if (!on) $('#profile-hint').hidden = true;
   if (!on) { $('#opbanner').hidden = true; $('#sb-path').textContent = ''; document.title = 'Polvo'; }
 }
 
@@ -354,6 +343,7 @@ async function openRepo(path) {
 }
 
 async function activateTab(path, force) {
+  if (prefsOpen()) closePrefs();
   if (S.repo === path && S.state && !force) return;
   S.repo = path; resetRepoState(); saveTabs(); renderTabs(); showWorkspace(true);
   $('#sb-path').textContent = path;
@@ -371,7 +361,7 @@ function closeTab(path) {
   saveTabs(); renderTabs();
 }
 
-function showWelcome() { S.repo = null; resetRepoState(); saveTabs(); renderTabs(); showWorkspace(false); renderWelcome(); }
+function showWelcome() { if (prefsOpen()) closePrefs(); S.repo = null; resetRepoState(); saveTabs(); renderTabs(); showWorkspace(false); renderWelcome(); }
 
 async function renderWelcome() {
   const w = $('#welcome');
@@ -497,7 +487,7 @@ const ACC_KINDS = [
 S.accounts = [];
 const accLabel = a => (a.host === 'github.com' || a.host === 'gitlab.com' ? PROVIDER_LABEL[a.provider] : `${PROVIDER_LABEL[a.provider]} · ${a.host}`);
 async function loadAccounts() {
-  try { S.accounts = (await get('accounts')).accounts; } catch (e) { toastError(e); }
+  try { const r = await get('accounts'); S.accounts = r.accounts; S.otherAccounts = r.others || []; } catch (e) { toastError(e); }
   return S.accounts;
 }
 const openUrl = url => post('open-url', { url }).catch(toastError);
@@ -507,7 +497,7 @@ function avatarEl(a) {
 }
 function tokenUrl(provider, host) {
   if (provider === 'github') return `https://${host}/settings/tokens/new?scopes=repo,read:user,user:email&description=Polvo`;
-  return `https://${host}/-/user_settings/personal_access_tokens?name=Polvo&scopes=read_api,write_repository`;
+  return `https://${host}/-/user_settings/personal_access_tokens?name=Polvo&scopes=api,write_repository`;
 }
 function authHost(detail) {
   const m = /(?:for|para) '?https?:\/\/(?:[^@/'\s]+@)?([^/'\s]+)/i.exec(detail || '');
@@ -515,9 +505,146 @@ function authHost(detail) {
   return S.state?.remotes.find(r => r.name === 'origin')?.host || S.state?.remotes[0]?.host || '';
 }
 
+// ---------------------------------------------------------------- perfis
+
+async function loadProfiles() {
+  try {
+    S.profiles = await get('profiles');
+    S.profile = S.profiles.profiles.find(x => x.id === S.profiles.active);
+  } catch (e) { toastError(e); }
+  renderProfileBtn();
+  return S.profiles;
+}
+
+function renderProfileBtn() {
+  const btn = $('#profile-btn'), p = S.profile;
+  btn.hidden = !p;
+  if (!p) return;
+  btn.querySelector('.pf-dot').style.background = p.color;
+  btn.querySelector('.pf-dot').textContent = p.name[0].toUpperCase();
+  btn.querySelector('.pf-name').textContent = p.name;
+  btn.title = `Perfil: ${p.name}` + (p.commitEmail ? `\nCommits como ${p.commitName || ''} <${p.commitEmail}>` : '') + '\nClique para trocar, criar ou editar perfis';
+}
+
+function profileMenu() {
+  const r = $('#profile-btn').getBoundingClientRect(), d = S.profiles;
+  if (!d) return;
+  showMenu(r.left, r.bottom + 4, [
+    { header: 'Perfis' },
+    ...d.profiles.map(p => ({ label: p.name + (p.id === d.active ? '  ✓' : ''), color: p.color, initial: p.name[0], hint: p.commitEmail || '',
+      action: () => p.id !== d.active && switchProfile(p.id) })),
+    '-',
+    { label: `Editar ${S.profile.name}…`, icon: 'edit', action: () => profileDialog(S.profile) },
+    { label: 'Novo perfil…', icon: 'plus', action: () => profileDialog(null) },
+    { label: 'Gerenciar perfis…', icon: 'settings', action: manageProfilesDialog },
+  ]);
+}
+
+async function switchProfile(id) {
+  if (id === S.profiles?.active) return;
+  setBusy('Trocando de perfil…');
+  try {
+    await post('profile-switch', { id });
+    location.replace('/');  // recarrega com as abas, recentes e preferências do outro perfil
+  } catch (e) { setBusy(null); toastError(e); }
+}
+
+async function profileDialog(prof) {
+  const d = S.profiles || await loadProfiles();
+  if (!d) return null;
+  const editing = !!prof;
+  let color = prof?.color || d.colors.find(c => !d.profiles.some(p => p.color === c)) || d.colors[0];
+  const name = h('input', { type: 'text', placeholder: 'ex.: Trabalho, Pessoal', maxlength: 40, value: prof?.name || '' });
+  const cname = h('input', { type: 'text', placeholder: 'ex.: Murilo Ferreira', value: prof?.commitName || '' });
+  const cmail = h('input', { type: 'text', placeholder: 'ex.: voce@empresa.com', spellcheck: 'false', value: prof?.commitEmail || '' });
+  const swatches = h('div', { class: 'pf-swatches' }, d.colors.map(c => h('button', { type: 'button', class: 'pf-swatch' + (c === color ? ' on' : ''), style: { background: c }, title: c,
+    onclick: e => { color = c; $$('.pf-swatch', swatches).forEach(x => x.classList.toggle('on', x === e.currentTarget)); } })));
+  const chosen = new Set(prof ? prof.accounts : []);
+  const accBox = h('div', { class: 'pf-accs' }, d.accounts.length ? d.accounts.map(a => {
+    const cb = h('input', { type: 'checkbox' }); cb.checked = chosen.has(a.id);
+    cb.onchange = () => (cb.checked ? chosen.add(a.id) : chosen.delete(a.id));
+    const usedBy = d.profiles.filter(p => p.id !== prof?.id && p.accounts.includes(a.id)).map(p => p.name);
+    return h('label', { class: 'pf-acc' }, cb, avatarEl(a), h('span', { class: 'pf-acc-txt' }, h('b', null, `${accLabel(a)} — @${a.username}`),
+      usedBy.length ? h('small', null, `também em ${usedBy.join(', ')}`) : null));
+  }) : h('div', { class: 'muted sm' }, 'Nenhuma conta conectada ainda. Depois de criar o perfil, adicione as contas em Contas.'));
+  const err = h('div', { class: 'form-err' });
+  const form = h('form', { class: 'form', onsubmit: e => { e.preventDefault(); save(); } },
+    h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Nome do perfil'), name),
+    h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Cor'), swatches),
+    h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Nome nos commits'), cname),
+    h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'E-mail nos commits'), cmail,
+      h('small', { class: 'field-hint' }, 'Usado nos commits feitos pelo Polvo quando o repositório não define o seu (user.email local). O seu ~/.gitconfig não muda.')),
+    h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Contas deste perfil'), accBox,
+      h('small', { class: 'field-hint' }, 'Só as contas marcadas são usadas em push, pull, fetch e clone enquanto este perfil estiver ativo.')),
+    err);
+  const m = openModal({ title: editing ? `Editar perfil ${prof.name}` : 'Novo perfil', content: form, width: 560,
+    buttons: [{ label: 'Cancelar', value: null, cls: 'ghost' }, { label: editing ? 'Salvar' : 'Criar perfil', cls: 'primary', onClick: () => save() }] });
+  setTimeout(() => name.focus(), 30);
+  async function save() {
+    err.textContent = '';
+    try {
+      const r = await post('profile-save', { id: prof?.id, name: name.value, color, commitName: cname.value, commitEmail: cmail.value, accounts: [...chosen] });
+      m.close(r.profile);
+    } catch (e) { err.textContent = e.message; }
+  }
+  const saved = await m.done;
+  if (!saved) return null;
+  await loadProfiles();
+  if (!editing) {
+    if (await confirmDialog({ title: `Perfil ${saved.name} criado`, okText: `Trocar para ${saved.name}`, message: 'Quer trocar para o novo perfil agora? As abas abertas deste perfil continuam guardadas nele.' }))
+      switchProfile(saved.id);
+    return saved;
+  }
+  toast(`Perfil ${saved.name} salvo.`, 'ok');
+  if (saved.id === S.profiles.active) { await loadAccounts(); if (S.repo) { await refresh(); loadPrs(true); } }
+  return saved;
+}
+
+async function manageProfilesDialog() {
+  const list = h('div', { class: 'pf-list' });
+  const m = openModal({ title: 'Perfis', width: 620, content: h('div', null,
+    h('p', { class: 'acc-intro' }, 'Cada perfil tem as suas contas, o seu nome e e-mail de commit, as suas abas e os seus repositórios recentes. Trocar de perfil troca tudo isso de uma vez.'), list),
+    buttons: [{ label: 'Fechar', value: null, cls: 'ghost' }, { label: 'Novo perfil', cls: 'primary', onClick: async () => { await profileDialog(null); paint(); } }] });
+  function paint() {
+    const d = S.profiles; list.innerHTML = '';
+    for (const p of d.profiles) {
+      const active = p.id === d.active;
+      const accs = p.accounts.map(id => d.accounts.find(a => a.id === id)).filter(Boolean);
+      list.append(h('div', { class: 'pf-row' + (active ? ' active' : '') },
+        h('span', { class: 'pf-dot', style: { background: p.color } }, p.name[0].toUpperCase()),
+        h('div', { class: 'acc-info' },
+          h('div', { class: 'acc-name' }, p.name, active ? h('span', { class: 'acc-prov' }, 'ativo') : null),
+          h('div', { class: 'acc-sub' }, `${p.commitEmail ? `commits como ${p.commitName || ''} <${p.commitEmail}>` : 'commits com o nome/e-mail do git'} · ` +
+            (accs.length ? accs.map(a => '@' + a.username).join(', ') : 'nenhuma conta'))),
+        active ? null : h('button', { class: 'btn sm', onclick: () => switchProfile(p.id) }, 'Usar'),
+        h('button', { class: 'btn sm ghost', onclick: async () => { m.close(); await profileDialog(p); } }, 'Editar'),
+        active ? null : h('button', { class: 'btn sm danger-ghost', onclick: async () => { if (await deleteProfile(p)) { await loadProfiles(); paint(); } } }, 'Excluir')));
+    }
+  }
+  await loadProfiles(); paint();
+  await m.done;
+}
+
+async function deleteProfile(p) {
+  const d = S.profiles;
+  const only = p.accounts.filter(id => !d.profiles.some(x => x.id !== p.id && x.accounts.includes(id))).map(id => d.accounts.find(a => a.id === id)).filter(Boolean);
+  const cb = h('input', { type: 'checkbox' });
+  const content = h('div', { class: 'confirm-msg' },
+    h('div', { html: `Excluir o perfil ${b(p.name)}? As abas e os recentes dele são apagados; os repositórios no disco não mudam.` }),
+    only.length ? h('label', { class: 'check', style: { marginTop: '12px' } }, cb, ` Remover também ${only.length === 1 ? 'a conta' : 'as contas'} ${only.map(a => '@' + a.username).join(', ')} (só ${only.length === 1 ? 'está' : 'estão'} neste perfil) e ${only.length === 1 ? 'o token' : 'os tokens'}`) : null);
+  const m = openModal({ title: 'Excluir perfil', content, buttons: [{ label: 'Cancelar', value: false, cls: 'ghost' }, { label: 'Excluir', value: true, cls: 'danger' }] });
+  if (!await m.done) return false;
+  try {
+    await post('profile-delete', { id: p.id, removeAccounts: cb.checked });
+    try { Object.keys(localStorage).filter(k => k.startsWith(`polvo.p:${p.id}.`)).forEach(k => localStorage.removeItem(k)); } catch {}
+    toast(`Perfil ${p.name} excluído.`, 'ok');
+    return true;
+  } catch (e) { toastError(e); return false; }
+}
+
 async function accountsDialog() {
   const list = h('div', { class: 'acc-list' });
-  const m = openModal({ title: 'Contas conectadas', width: 640, content: h('div', null,
+  const m = openModal({ title: `Contas do perfil ${S.profile?.name || ''}`.trim(), width: 640, content: h('div', null,
     h('p', { class: 'acc-intro' }, 'Conecte o GitHub e o GitLab (inclusive o da empresa) com um token de acesso pessoal. ' +
       'O Polvo usa a conta certa em cada push, pull, fetch e clone, de acordo com o servidor do remoto, e guarda o token no Keychain do macOS.'),
     list),
@@ -525,7 +652,20 @@ async function accountsDialog() {
   async function load() {
     list.innerHTML = '';
     const accs = await loadAccounts();
-    if (!accs.length) list.append(h('div', { class: 'acc-empty' }, 'Nenhuma conta conectada ainda. Clique em “Adicionar conta”.'));
+    if (!accs.length) list.append(h('div', { class: 'acc-empty' }, 'Nenhuma conta neste perfil. Clique em “Adicionar conta”.'));
+    const others = S.otherAccounts || [];
+    if (others.length) {
+      const box = h('div', { class: 'acc-others' }, h('div', { class: 'acc-others-title' }, 'Contas de outros perfis'));
+      for (const a of others) box.append(h('div', { class: 'acc-row dim' }, avatarEl(a),
+        h('div', { class: 'acc-info' }, h('div', { class: 'acc-name' }, a.name || a.username, h('span', { class: 'acc-prov' }, accLabel(a))),
+          h('div', { class: 'acc-sub' }, `@${a.username} · ${a.profiles.length ? 'no perfil ' + a.profiles.join(', ') : 'sem perfil'}`)),
+        h('button', { class: 'btn sm', onclick: async () => {
+          const prof = S.profiles.profiles.find(x => x.id === S.profiles.active);
+          try { await post('profile-save', { ...prof, accounts: [...prof.accounts, a.id] }); await loadProfiles(); load(); toast(`@${a.username} agora também está em ${prof.name}.`, 'ok'); }
+          catch (e) { toastError(e); }
+        } }, 'Usar neste perfil')));
+      list.append(box);
+    }
     for (const a of accs) {
       list.append(h('div', { class: 'acc-row' }, avatarEl(a),
         h('div', { class: 'acc-info' },
@@ -559,7 +699,7 @@ function addAccountDialog(preset = {}) {
   function paint() {
     const k = cur();
     hostField.hidden = !!k.host;
-    const hst = curHost(), scopes = k.provider === 'github' ? '<code>repo</code>, <code>read:user</code> e <code>user:email</code>' : '<code>read_api</code> e <code>write_repository</code>';
+    const hst = curHost(), scopes = k.provider === 'github' ? '<code>repo</code>, <code>read:user</code> e <code>user:email</code>' : '<code>api</code> (para criar merge requests) e <code>write_repository</code>';
     steps.innerHTML = '';
     const link = h('button', { type: 'button', class: 'acc-link', disabled: !hst, onclick: () => hst && openUrl(tokenUrl(k.provider, hst)) },
       hst ? `Abrir a página de tokens em ${hst}` : 'a página de tokens do servidor');
@@ -634,11 +774,157 @@ function prLink(remote, branch) {
     : `${remote.webUrl}/-/merge_requests/new?merge_request%5Bsource_branch%5D=${encodeURIComponent(branch)}`;
 }
 function prMenuItems(br) {
-  if (!br.upstream) return [];
+  const items = [], info = S.prs?.available ? S.prs : null;
+  if (info) {
+    const ex = S.prBy.get(br.name), k = prKind(info);
+    if (ex) items.push({ label: `Ver ${k} ${prNum(ex)} no navegador`, icon: 'pr', action: () => openUrl(ex.url) });
+    else if (br.name !== info.defaultBranch) items.push({ label: `Criar ${k}…`, icon: 'pr', action: () => createPrDialog(br.name) });
+    if (ex) return items;
+  }
+  if (!br.upstream) return items;
   const [rname, ...rest] = br.upstream.split('/');
   const remote = S.state.remotes.find(r => r.name === rname), url = prLink(remote, rest.join('/'));
-  if (!url) return [];
-  return [{ label: remote.provider === 'gitlab' ? 'Criar merge request no navegador' : 'Criar pull request no navegador', icon: 'external', action: () => openUrl(url) }];
+  if (url) items.push({ label: remote.provider === 'gitlab' ? 'Criar merge request no navegador' : 'Criar pull request no navegador', icon: 'external', action: () => openUrl(url) });
+  return items;
+}
+
+// ---------------------------------------------------------------- pull requests / merge requests
+
+const prKind = (info = S.prs) => (info?.provider === 'gitlab' ? 'merge request' : 'pull request');
+const prNum = pr => (S.prs?.provider === 'gitlab' ? '!' : '#') + pr.number;
+const CI_ICON = { success: ['check', 'CI passou'], failed: ['x', 'CI falhou'], running: ['dot', 'CI rodando'], canceled: ['minus', 'CI cancelado'] };
+
+function prForRef(r) {
+  if (!S.prs?.available || !S.prBy.size) return null;
+  if (r.type === 'local') return S.prBy.get(r.name) || null;
+  if (r.type === 'remote' && r.name.startsWith(S.prs.remote + '/')) return S.prBy.get(r.name.slice(S.prs.remote.length + 1)) || null;
+  return null;
+}
+
+async function loadPrs(force) {
+  const repo = S.repo;
+  if (!repo || !S.state) return null;
+  if (!S.state.remotes.length) { S.prs = null; S.prBy = new Map(); return null; }
+  if (!force && S.prsAt && Date.now() - S.prsAt < 45000) return S.prs;
+  S.prsAt = Date.now(); S.prsLoading = true;
+  if (!S.prs) renderSidebar();
+  try {
+    const r = await rget('pr-list', force ? { refresh: 1 } : {});
+    if (repo !== S.repo) return null;
+    S.prs = r; S.prsError = '';
+  } catch (e) {
+    if (repo !== S.repo) return null;
+    S.prsError = e.message;
+  } finally { S.prsLoading = false; }
+  S.prBy = new Map((S.prs?.available ? S.prs.prs : []).filter(p => !p.fork).map(p => [p.source, p]));
+  renderSidebar(); rerenderRows();
+  return S.prs;
+}
+
+function prSectionHtml(head, match, collapsed) {
+  const info = S.prs;
+  // Quem decide se o remoto é GitHub/GitLab é o servidor (ele lê a URL original, antes de url.insteadOf).
+  const provider = info?.provider || S.state.remotes.find(r => r.provider)?.provider;
+  if (!provider) return '';
+  const gl = provider === 'gitlab';
+  const title = gl ? 'Merge requests' : 'Pull requests';
+  const list = info?.available ? info.prs.filter(p => match(`${p.number} ${p.title} ${p.source} ${p.author}`)) : [];
+  const btns = (info?.available ? `<button class="icon-btn xs" data-act="new-pr" title="Criar ${prKind(info)} do branch atual">${icon('plus', 13)}</button>` : '') +
+    `<button class="icon-btn xs" data-act="refresh-prs" title="Atualizar">${icon('fetch', 13)}</button>`;
+  let html = head('prs', 'pr', title, info?.available ? info.prs.length : '', btns);
+  if (collapsed('prs')) return html;
+  if (S.prsLoading && !info) return html + '<div class="side-empty">Carregando…</div>';
+  if (S.prsError && !info?.available) return html + `<div class="side-empty" title="${esc(S.prsError)}">${esc(S.prsError)}</div>`;
+  if (info && !info.available) {
+    return html + `<div class="side-empty pr-why">${esc(info.reason || 'Indisponível.')}${info.host && info.provider
+      ? `<button class="btn xs" data-act="connect-prs">Conectar conta de ${esc(info.host)}</button>` : ''}</div>`;
+  }
+  if (!info) return html;
+  return html + (list.map(p => {
+    const [ci, ciTitle] = CI_ICON[p.ci] || ['pr', 'sem CI'];
+    const cur = p.source === S.state.head.branch && !p.fork;
+    return `<div class="side-item pr-item${cur ? ' current' : ''}" data-kind="pr" data-num="${p.number}" title="${esc(prNum(p))} ${esc(p.title)}
+${esc(p.source)} → ${esc(p.target)} · @${esc(p.author)}${p.fork ? ' (fork)' : ''}
+${ciTitle}
+Duplo clique: checkout">` +
+      `<span class="ci ci-${p.ci || 'none'}">${icon(ci, 13)}</span><span class="name"><span class="prn">${esc(prNum(p))}</span> ${esc(p.title)}</span>` +
+      `${p.draft ? '<span class="pr-draft">rascunho</span>' : ''}</div>`;
+  }).join('') || `<div class="side-empty">${match('') ? `Nenhum ${prKind(info)} aberto` : 'Nada encontrado'}</div>`);
+}
+
+function prMenu(x, y, pr) {
+  const k = prKind();
+  showMenu(x, y, [
+    { header: `${prNum(pr)} ${pr.title}` },
+    { label: pr.fork ? `Checkout (cria pr/${pr.number})` : `Checkout ${pr.source}`, icon: 'check', action: () => prCheckout(pr) },
+    { label: 'Ver último commit no grafo', icon: 'git-commit', disabled: !S.index.has(pr.sha), action: () => selectCommit(pr.sha) },
+    { label: `Abrir ${k} no navegador`, icon: 'external', action: () => openUrl(pr.url) },
+    '-',
+    { label: 'Copiar link', icon: 'copy', action: () => copy(pr.url, 'Link copiado') },
+    { label: 'Copiar nome do branch', icon: 'copy', disabled: pr.fork, action: () => copy(pr.source) },
+  ]);
+}
+
+async function prCheckout(pr, extra = {}) {
+  const k = prKind();
+  await act(`Checkout do ${k} ${prNum(pr)}…`, () => rpost('pr-checkout', { number: pr.number, remote: S.prs?.remote, ...extra }), {
+    success: r => `${r.message || 'Checkout feito.'} (${k} ${prNum(pr)})`,
+    onError: async e => {
+      if (extra.autostash || !/would be overwritten|commit your changes or stash/i.test(e.detail || '')) return false;
+      if (await confirmDialog({ title: 'Alterações locais atrapalham o checkout', okText: 'Stash + checkout',
+        message: 'Suas alterações não commitadas seriam sobrescritas. Posso guardá-las num <b>stash</b>, fazer o checkout e reaplicá-las.' }))
+        await prCheckout(pr, { autostash: true });
+      return true;
+    },
+  });
+}
+
+async function createPrDialog(branch) {
+  const st = S.state;
+  branch = branch || st.head.branch;
+  if (!branch) return toast('HEAD destacado: faça checkout de um branch primeiro.', 'warn');
+  let info = S.prs?.available ? S.prs : await loadPrs(true);
+  if (!info?.available) {
+    if (info?.host && info.provider) {
+      if (await confirmDialog({ title: 'Conta necessária', okText: `Conectar conta de ${info.host}`, message: esc(info.reason) })) addAccountDialog({ host: info.host });
+    } else toast(info?.reason || S.prsError || 'Pull requests indisponíveis neste repositório.', 'warn');
+    return;
+  }
+  const k = prKind(info), K = k[0].toUpperCase() + k.slice(1);
+  const ex = S.prBy.get(branch);
+  if (ex) return toast(`Já existe o ${k} ${prNum(ex)} para ${branch}.`, 'info', '', 10000, [{ label: 'Abrir', cls: 'primary', fn: () => openUrl(ex.url) }]);
+  const remote = st.remotes.find(r => r.name === info.remote);
+  const local = st.branches.find(x => x.name === branch);
+  const onRemote = !!remote?.branches.some(x => x.name === branch);
+  const tracked = local?.upstream === `${info.remote}/${branch}`;
+  if (!onRemote || (tracked && local.ahead > 0)) {
+    if (branch !== st.head.branch) return toast(`Faça checkout e push de ${branch} antes de criar o ${k}.`, 'warn');
+    const why = !onRemote ? `O branch ${b(branch)} ainda não está em ${b(info.remote)}.` : `${b(branch)} tem ${local.ahead} commit${local.ahead === 1 ? '' : 's'} que ainda não ${local.ahead === 1 ? 'foi enviado' : 'foram enviados'}.`;
+    if (!await confirmDialog({ title: 'Enviar o branch primeiro?', okText: 'Fazer push e continuar', message: `${why} O ${k} usa o que está no remoto.` })) return;
+    const ok = await act('Push…', () => rpost('push', { remote: info.remote, branch, setUpstream: !local?.upstream }), { btn: $('#tb-push'), success: 'Push concluído.' });
+    if (!ok) return;
+  }
+  const targets = (S.state.remotes.find(r => r.name === info.remote)?.branches || []).map(x => x.name).filter(n => n !== branch && n !== 'HEAD')
+    .sort((a, c) => natural(a, c));
+  const def = [info.defaultBranch, 'main', 'master', 'develop'].find(n => n && targets.includes(n)) || targets[0];
+  if (!targets.length) return toast(`Não há outro branch em ${info.remote} para ser o destino.`, 'warn');
+  const tip = S.commits[S.index.get((local || {}).sha)];
+  const fields = [
+    { name: 'target', label: 'Mesclar em (destino)', type: 'select', options: targets, value: def },
+    { name: 'title', label: 'Título', value: tip?.subject || branch.replace(/^[^/]+\//, '').replace(/[-_]+/g, ' '), required: true },
+    { name: 'body', label: 'Descrição', type: 'textarea', rows: 6, placeholder: 'O que muda e por quê (Markdown)' },
+    { name: 'draft', label: 'Criar como rascunho', type: 'checkbox', value: false },
+  ];
+  if (info.provider === 'gitlab') fields.push(
+    { name: 'removeSource', label: 'Apagar o branch de origem depois do merge', type: 'checkbox', value: true },
+    { name: 'squash', label: 'Fazer squash dos commits no merge', type: 'checkbox', value: false });
+  const v = await promptDialog({ title: `Criar ${k}`, okText: `Criar ${k}`, width: 560,
+    message: `De ${b(branch)} em ${b(info.project)} (${esc(info.host)}), como @${esc(info.account)}.`, fields });
+  if (!v) return;
+  const r = await act(`Criando ${k}…`, () => rpost('pr-create', { remote: info.remote, source: branch, ...v }), { success: null });
+  if (!r?.pr) return;
+  toast(`${K} ${prNum(r.pr)} criado.`, 'ok', '', 12000, [{ label: 'Abrir no navegador', cls: 'primary', fn: () => openUrl(r.pr.url) }]);
+  loadPrs(true);
 }
 
 function renderAccountChip() {
@@ -736,7 +1022,7 @@ async function initDialog() {
   const v = await promptDialog({ title: 'Iniciar novo repositório', width: 520, okText: 'Criar repositório', fields: [
     { name: 'parent', label: 'Criar dentro da pasta', value: store.get('cloneParent', home), browse: true, required: true },
     { name: 'name', label: 'Nome da pasta', placeholder: 'meu-projeto', required: true, validate: x => (/[/\\:]/.test(x) ? 'Use só o nome, sem barras nem dois-pontos.' : '') },
-    { name: 'branch', label: 'Branch inicial', value: 'main' }] });
+    { name: 'branch', label: 'Branch inicial', value: settings.defaultBranch || 'main' }] });
   if (!v) return;
   try { const r = await post('init', { parent: v.parent, name: v.name, branch: v.branch }); toast('Repositório criado.', 'ok'); await openRepo(r.path); }
   catch (e) { toastError(e); }
@@ -751,6 +1037,7 @@ async function loadRepo() {
     applyData(state, log);
     S.selected = S.hasWip ? 'WIP' : (state.head.sha || S.commits[0]?.sha || null);
     renderAll();
+    loadPrs();
     if (S.selected) { showDetail(S.selected); scrollToSha(S.selected, true); }
     else $('#detail').innerHTML = '<div class="d-loading">Nenhum commit ainda.</div>';
   } finally { setBusy(null); }
@@ -758,6 +1045,7 @@ async function loadRepo() {
 
 function applyData(state, log) {
   S.state = state;
+  if (state.profile && state.profile.id !== PROFILE) { location.replace('/'); return; }
   if (log) S.log = log;
   if (!state.operation) S.opPrefilled = null;
   buildRefs(); buildGraph();
@@ -779,14 +1067,22 @@ async function refresh(opts = {}) {
       const needLog = opts.log || state.refsSig !== S.state.refsSig;
       const log = needLog ? await rget('log', logParams()) : null;
       if (repo !== S.repo) return;
-      const prevSel = S.selected, prevOp = S.state.operation, prevConf = S.state.status.conflicted.length;
+      const prevSel = S.selected, prevOp = S.state.operation, prevConf = S.state.status.conflicted.length, prevWip = S.hasWip, prevHead = S.state.head.sha;
       applyData(state, log);
       if ((state.operation && !prevOp) || (state.status.conflicted.length && !prevConf)) { S.selected = 'WIP'; $('#graph-scroll').scrollTop = 0; }
+      // apareceram alterações enquanto você olhava o commit atual: mostra o WIP
+      else if (!prevWip && S.hasWip && !S.multi.size && (S.selected === prevHead || S.selected === state.head.sha)) S.selected = 'WIP';
       else if (S.selected === 'WIP' && !S.hasWip) S.selected = state.head.sha;
       else if (!S.selected) S.selected = S.hasWip ? 'WIP' : state.head.sha;
+      const multiBefore = S.multi.size;
+      for (const s of [...S.multi]) if (!S.index.has(s)) S.multi.delete(s);
+      if (S.multi.size < 2) S.multi.clear();
       renderAll();
-      if (S.selected === 'WIP') renderWip();
+      if (S.multi.size) { if (needLog || S.multi.size !== multiBefore) showMultiDetail(); }
+      else if (multiBefore) showDetail(S.selected);
+      else if (S.selected === 'WIP') renderWip();
       else if (S.selected !== prevSel || S.selected === 'WIP') showDetail(S.selected);
+      if (S.selected !== 'WIP' && (statusChanged || prevWip !== S.hasWip)) updateWipBanner();
       if (S.diff && (opts.forceDiff || statusChanged)) await syncDiffWithState();
     } catch (e) { toastError(e); }
     finally {
@@ -797,8 +1093,20 @@ async function refresh(opts = {}) {
   return refreshing;
 }
 
+function renderProfileHint() {
+  const el = $('#profile-hint'), hint = S.repo && S.state?.profileHint;
+  const off = hint && store.get(`hintoff:${S.repo}:${hint.id}`);
+  el.hidden = !hint || !!off;
+  if (el.hidden) return;
+  el.innerHTML = '';
+  el.append(h('span', { class: 'pf-dot sm', style: { background: hint.color } }, hint.name[0].toUpperCase()),
+    h('span', { class: 'ph-txt', html: `O remoto ${b(hint.remote)} (${esc(hint.host)}) usa uma conta do perfil ${b(hint.name)}, e o perfil atual não tem conta para esse servidor.` }),
+    h('button', { class: 'btn sm primary', onclick: () => switchProfile(hint.id) }, `Trocar para ${hint.name}`),
+    h('button', { class: 'btn sm ghost', onclick: () => { store.set(`hintoff:${S.repo}:${hint.id}`, true); renderProfileHint(); } }, 'Ignorar'));
+}
+
 function renderAll() {
-  renderToolbar(); renderOpBanner(); renderSidebar(); renderGraph();
+  renderToolbar(); renderOpBanner(); renderProfileHint(); renderSidebar(); renderGraph();
 }
 
 function renderToolbar() {
@@ -861,7 +1169,8 @@ function renderSidebar() {
     html += locals.map(br => {
       const ab = (br.ahead ? `<span class="up" title="${br.ahead} commit(s) para enviar">↑${br.ahead}</span>` : '') + (br.behind ? `<span class="down" title="${br.behind} commit(s) para receber">↓${br.behind}</span>` : '');
       const full = 'refs/heads/' + br.name;
-      return `<div class="side-item${br.current ? ' current' : ''}${hiddenCls(full)}" draggable="true" data-kind="local" data-name="${esc(br.name)}" title="${esc(br.name)}${br.upstream ? '  →  ' + esc(br.upstream) : '  (sem upstream)'}">${icon(br.current ? 'check' : 'branch', 13)}<span class="name">${nameHtml(br.name)}</span>${br.gone ? '<span class="gone">upstream sumiu</span>' : ''}<span class="ab">${ab}</span>${eyeHtml(full, br.current)}</div>`;
+      const pr = S.prBy.get(br.name), prTag = pr ? `<span class="pr-tag" title="${esc(prNum(pr))} ${esc(pr.title)}">${icon('pr', 11)}${esc(prNum(pr))}</span>` : '';
+      return `<div class="side-item${br.current ? ' current' : ''}${hiddenCls(full)}" draggable="true" data-kind="local" data-name="${esc(br.name)}" title="${esc(br.name)}${br.upstream ? '  →  ' + esc(br.upstream) : '  (sem upstream)'}">${icon(br.current ? 'check' : 'branch', 13)}<span class="name">${nameHtml(br.name)}</span>${br.gone ? '<span class="gone">upstream sumiu</span>' : ''}${prTag}<span class="ab">${ab}</span>${eyeHtml(full, br.current)}</div>`;
     }).join('') || `<div class="side-empty">${q ? 'Nada encontrado' : 'Nenhum branch ainda'}</div>`;
   }
 
@@ -877,6 +1186,8 @@ function renderSidebar() {
         || (r.branches.length ? '' : '<div class="side-empty" style="padding-left:42px">sem branches (faça fetch)</div>');
     }
   }
+
+  html += prSectionHtml(head, match, collapsed);
 
   const tags = st.tags.filter(t => match(t.name)).sort((a, c) => natural(c.name, a.name));
   if (!('tags' in S.collapsed) && st.tags.length > 40) S.collapsed.tags = true;
@@ -896,6 +1207,7 @@ function sideTarget(it) {
   if (k === 'remote') { const { remote, branch } = splitRemote(n); const x = st.remotes.find(r => r.name === remote)?.branches.find(y => y.name === branch); return x && { type: 'remote', name: n, sha: x.sha }; }
   if (k === 'tag') { const x = st.tags.find(y => y.name === n); return x && { type: 'tag', name: n, sha: x.sha }; }
   if (k === 'stash') { const x = st.stashes.find(y => String(y.index) === it.dataset.index); return x && { type: 'stash', name: x.ref, sha: x.sha, stash: x }; }
+  if (k === 'pr') { const x = S.prs?.prs?.find(y => String(y.number) === it.dataset.num); return x && { type: 'pr', name: prNum(x), sha: x.sha, pr: x }; }
   return null;
 }
 
@@ -905,11 +1217,21 @@ function initSidebar() {
     const eye = e.target.closest('[data-eye]');
     if (eye) { e.stopPropagation(); toggleHidden(eye.dataset.eye); return; }
     const a = e.target.closest('[data-act]');
-    if (a) { e.stopPropagation(); if (a.dataset.act === 'add-remote') addRemoteDialog(); return; }
+    if (a) {
+      e.stopPropagation();
+      const act = a.dataset.act;
+      if (act === 'add-remote') addRemoteDialog();
+      else if (act === 'refresh-prs') loadPrs(true);
+      else if (act === 'new-pr') createPrDialog();
+      else if (act === 'connect-prs') addAccountDialog({ host: S.prs?.host });
+      return;
+    }
     const tg = e.target.closest('[data-toggle]');
     if (tg) { const k = tg.dataset.toggle; S.collapsed[k] = !S.collapsed[k]; store.set('collapsed', S.collapsed); renderSidebar(); return; }
     const it = e.target.closest('.side-item'); if (!it) return;
-    const t = sideTarget(it); if (t) selectCommit(t.sha);
+    const t = sideTarget(it); if (!t) return;
+    if (t.type === 'pr' && !S.index.has(t.sha)) return toast(`O último commit de ${t.name} ainda não está no grafo. Faça fetch ou checkout do ${prKind()}.`, 'info');
+    selectCommit(t.sha);
   });
   list.addEventListener('dblclick', e => {
     const it = e.target.closest('.side-item'); if (!it) return;
@@ -917,6 +1239,7 @@ function initSidebar() {
     if (t.type === 'local' && t.name !== S.state.head.branch) doCheckout('local', t.name);
     else if (t.type === 'remote') doCheckout('remote', t.name, { local: splitRemote(t.name).branch });
     else if (t.type === 'stash') stashOp('apply', t.stash);
+    else if (t.type === 'pr') prCheckout(t.pr);
   });
   list.addEventListener('contextmenu', e => {
     const sub = e.target.closest('.side-sub');
@@ -925,6 +1248,7 @@ function initSidebar() {
     e.preventDefault();
     const t = sideTarget(it); if (!t) return;
     if (t.type === 'stash') stashMenu(e.clientX, e.clientY, t.stash);
+    else if (t.type === 'pr') prMenu(e.clientX, e.clientY, t.pr);
     else refMenu(e.clientX, e.clientY, t.type, t.name);
   });
   list.addEventListener('dragstart', e => {
@@ -1026,9 +1350,11 @@ const autoGraphWidth = () => Math.min(GPAD * 2 + S.maxCols * LANE_W, MAX_GRAPH_W
 const graphWidth = () => S.colW.graph || autoGraphWidth();
 // Larguras das colunas do grafo (arrastáveis no cabeçalho; duplo clique na divisória volta ao padrão).
 const COL_LIMITS = { refs: [60, 600], graph: [24, 900], author: [50, 400], date: [60, 300], sha: [40, 200] };
+const COLS = [{ k: 'refs', label: 'Branch / Tag' }, { k: 'author', label: 'Autor' }, { k: 'date', label: 'Data' }, { k: 'sha', label: 'SHA' }];
 function applyColWidths() {
   const v = $('#graph-view'); if (!v) return;
-  v.style.setProperty('--refs-w', S.refsW + 'px');
+  for (const c of COLS) v.classList.toggle('hide-' + c.k, !!S.colHidden[c.k]);
+  v.style.setProperty('--refs-w', (S.colHidden.refs ? 0 : S.refsW) + 'px');
   v.style.setProperty('--graph-w', graphWidth() + 'px');
   for (const k of ['author', 'date', 'sha']) { if (S.colW[k]) v.style.setProperty(`--${k}-w`, S.colW[k] + 'px'); else v.style.removeProperty(`--${k}-w`); }
 }
@@ -1052,8 +1378,158 @@ function renderGraph() {
   S.vFirst = -1; renderRows();
 }
 function rerenderRows() { S.vFirst = -1; renderRows(); }
+// ---------------------------------------------------------------- paleta de comandos: ⌘P (ir para) e ⌘⇧P (ações)
+function paletteCommands() {
+  const repo = !!(S.repo && S.state), cur = S.state?.head.branch;
+  const tb = id => () => $('#' + id)?.click();
+  const cmds = [
+    { id: 'pull', label: 'Pull', icon: 'pull', when: repo, run: tb('tb-pull') },
+    { id: 'push', label: 'Push', icon: 'push', when: repo, run: tb('tb-push') },
+    { id: 'fetch', label: 'Fetch de todos os remotos', icon: 'fetch', when: repo, run: () => doFetch() },
+    { id: 'branch', label: 'Novo branch…', icon: 'branch', when: repo, run: tb('tb-newbranch') },
+    { id: 'switch', label: 'Trocar de branch…', icon: 'branch', hint: `${MOD}B`, when: repo, run: branchPicker },
+    { id: 'stash', label: 'Stash das alterações', icon: 'stash', when: repo && S.wipCount > 0, run: tb('tb-stash') },
+    { id: 'pop', label: 'Pop do último stash', icon: 'pop', when: repo && !!S.state?.stashes.length, run: tb('tb-pop') },
+    { id: 'undo', label: `Desfazer${S.state?.undo ? ': ' + S.state.undo.label : ''}`, icon: 'undo', hint: `${MOD}Z`, when: repo && !!S.state?.undo, run: () => doUndo(false) },
+    { id: 'redo', label: `Refazer${S.state?.redo ? ': ' + S.state.redo.label : ''}`, icon: 'redo', hint: `${MOD}⇧Z`, when: repo && !!S.state?.redo, run: () => doUndo(true) },
+    { id: 'wip', label: 'Ir para as alterações (WIP)', icon: 'pencil', when: repo && S.hasWip, run: () => selectCommit('WIP') },
+    { id: 'head', label: `Ir para o HEAD${cur ? ' (' + cur + ')' : ''}`, icon: 'git-commit', when: repo, run: () => selectCommit(S.state.head.sha) },
+    { id: 'search', label: 'Buscar commits…', icon: 'search', hint: `${MOD}F`, when: repo, run: () => { $('#search').focus(); $('#search').select(); } },
+    { id: 'pr', label: `Criar ${prKind()}…`, icon: 'pr', when: repo && !!cur && !!S.prs?.available, run: () => createPrDialog() },
+    { id: 'prs', label: 'Atualizar pull requests', icon: 'pr', when: repo && !!S.prs, run: () => loadPrs(true) },
+    { id: 'cols', label: 'Mostrar ou esconder colunas do grafo…', icon: 'list', when: repo, run: () => columnsMenu(innerWidth / 2 - 110, 120) },
+    { id: 'term', label: 'Abrir terminal na pasta do repositório', icon: 'terminal', when: repo, run: tb('tb-terminal') },
+    { id: 'folder', label: 'Abrir a pasta no Finder', icon: 'folder', when: repo, run: tb('tb-folder') },
+    { id: 'activity', label: 'Log de atividade (comandos git)', icon: 'activity', when: repo, run: tb('tb-activity') },
+    { id: 'open', label: 'Abrir repositório…', icon: 'folder', hint: `${MOD}O`, run: openRepoDialog },
+    { id: 'clone', label: 'Clonar repositório…', icon: 'download', run: cloneDialog },
+    { id: 'init', label: 'Criar repositório novo (git init)…', icon: 'folder-plus', run: initDialog },
+    { id: 'prefs', label: 'Preferências', icon: 'settings', hint: `${MOD},`, run: () => openPrefs() },
+    { id: 'accounts', label: 'Contas (GitHub, GitLab)…', icon: 'lock', run: accountsDialog },
+    { id: 'profiles', label: 'Gerenciar perfis', icon: 'user', run: () => openPrefs('profiles') },
+    { id: 'newprofile', label: 'Novo perfil…', icon: 'plus', run: () => profileDialog(null) },
+    ...THEME_CHOICES.map(t => ({ id: 'theme-' + t.value, label: `Tema: ${t.label}`, icon: 'eye', when: settings.theme !== t.value,
+      run: () => { settings.theme = t.value; saveSettings(); applyTheme(); } })),
+    ...(S.profiles?.profiles || []).filter(p => p.id !== S.profiles.active).map(p => ({ id: 'profile-' + p.id, label: `Trocar para o perfil ${p.name}`, icon: 'user', run: () => switchProfile(p.id) })),
+    { id: 'reload', label: 'Recarregar a janela', icon: 'reset', run: () => location.reload() },
+  ];
+  return cmds.filter(c => c.when !== false).map(c => ({ ...c, kind: 'ação' }));
+}
+
+function fuzzy(q, s) {
+  if (!q) return { score: 0, idx: [] };
+  const t = s.toLowerCase(); let qi = 0, score = 0, last = -2;
+  const idx = [];
+  for (let i = 0; i < t.length && qi < q.length; i++) {
+    if (t[i] !== q[qi]) continue;
+    score += 1 + (i === 0 || /[\s/\-_.:(]/.test(t[i - 1]) ? 6 : 0) + (last === i - 1 ? 4 : 0);
+    idx.push(i); last = i; qi++;
+  }
+  if (qi < q.length) return null;
+  const at = t.indexOf(q);
+  if (at === 0) score += 20; else if (at > 0) score += 10;
+  return { score: score - t.length * 0.03, idx };
+}
+const fuzzyHtml = (s, idx) => { const set = new Set(idx); return [...s].map((ch, i) => (set.has(i) ? `<b>${esc(ch)}</b>` : esc(ch))).join(''); };
+
+let palFiles = { repo: null, at: 0, list: [] };
+async function palLoadFiles() {
+  if (!S.repo) return [];
+  if (palFiles.repo === S.repo && Date.now() - palFiles.at < 60000) return palFiles.list;
+  try { const r = await rget('files'); palFiles = { repo: S.repo, at: Date.now(), list: r.files }; } catch { palFiles = { repo: S.repo, at: Date.now(), list: [] }; }
+  return palFiles.list;
+}
+
+function paletteItems(files) {
+  const items = [], st = S.state;
+  if (st) {
+    for (const b of st.branches) items.push({ id: 'b:' + b.name, kind: 'branch', icon: b.current ? 'check' : 'branch', label: b.name, sub: b.current ? 'atual' : 'checkout',
+      run: () => (b.current ? selectCommit(b.sha) : doCheckout('local', b.name)) });
+    for (const r of st.remotes) for (const x of r.branches) {
+      const name = `${r.name}/${x.name}`;
+      items.push({ id: 'r:' + name, kind: 'remoto', icon: 'cloud', label: name, sub: 'checkout', run: () => doCheckout('remote', name, { local: x.name }) });
+    }
+    for (const t of st.tags) items.push({ id: 't:' + t.name, kind: 'tag', icon: 'tag', label: t.name, sub: 'ver commit', run: () => selectCommit(t.sha) });
+    for (const p of S.prs?.available ? S.prs.prs : []) items.push({ id: 'pr:' + p.number, kind: prKind().split(' ')[0] === 'merge' ? 'MR' : 'PR', icon: 'pr',
+      label: `${prNum(p)} ${p.title}`, sub: `${p.source} → ${p.target}`, run: () => prCheckout(p) });
+    for (const c of S.commits.slice(0, 3000)) if (!c.wip) items.push({ id: 'c:' + c.sha, kind: 'commit', icon: 'git-commit', label: c.subject, sub: c.sha.slice(0, 7) + ' · ' + c.author,
+      key: c.subject + ' ' + c.sha, run: () => selectCommit(c.sha) });
+    for (const f of files) items.push({ id: 'f:' + f, kind: 'arquivo', icon: 'file', label: f, sub: 'histórico', run: () => fileHistory(f) });
+  }
+  for (const t of S.tabs) if (t.path !== S.repo) items.push({ id: 'tab:' + t.path, kind: 'aba', icon: 'repo', label: t.name, sub: t.path, run: () => activateTab(t.path) });
+  return items;
+}
+
+async function openPalette(mode = 'go') {
+  if ($('.pal-back')) return;
+  const input = h('input', { type: 'text', class: 'pal-input', spellcheck: 'false', autocomplete: 'off',
+    placeholder: mode === 'cmd' ? 'Digite uma ação…' : 'Ir para branch, commit, arquivo, tag, PR…   (comece com > para ações)' });
+  if (mode === 'cmd') input.value = '>';
+  const list = h('div', { class: 'pal-list' });
+  const box = h('div', { class: 'pal' }, input, list, h('div', { class: 'pal-foot' }, '↑↓ navegar · Enter abrir · Esc fechar · > ações'));
+  const back = h('div', { class: 'pal-back' }, box);
+  const handle = { close: () => { back.remove(); modals.splice(modals.indexOf(handle), 1); } };
+  modals.push(handle);
+  back.addEventListener('mousedown', e => { if (e.target === back) handle.close(); });
+  document.body.append(back);
+  input.focus();
+  const recent = store.get('palRecent', []);
+  let files = [], shown = [], sel = 0;
+  const paint = () => {
+    const raw = input.value, isCmd = raw.startsWith('>'), q = (isCmd ? raw.slice(1) : raw).trim().toLowerCase();
+    const pool = isCmd ? paletteCommands() : [...paletteItems(files), ...paletteCommands()];
+    let res;
+    if (!q) {
+      const byId = new Map(pool.map(x => [x.id, x]));
+      const rec = recent.map(id => byId.get(id)).filter(Boolean);
+      const rest = isCmd ? pool : pool.filter(x => x.kind === 'branch' || x.kind === 'ação');
+      res = [...rec.map(x => ({ x, m: { idx: [] }, rec: true })), ...rest.filter(x => !rec.includes(x)).map(x => ({ x, m: { idx: [] } }))];
+    } else {
+      res = [];
+      for (const x of pool) {
+        const m = fuzzy(q, (x.key || x.label));
+        if (!m) continue;
+        const boost = recent.includes(x.id) ? 8 : 0, kindW = { 'ação': 2, branch: 3, remoto: 1, PR: 2, MR: 2, tag: 1, commit: 0, arquivo: 0.5, aba: 2 }[x.kind] || 0;
+        res.push({ x, m, s: m.score + boost + kindW });
+      }
+      res.sort((a, b) => b.s - a.s);
+    }
+    shown = res.slice(0, 80); sel = Math.min(sel, Math.max(0, shown.length - 1));
+    list.innerHTML = shown.length ? shown.map(({ x, m, rec }, i) => `<div class="pal-item${i === sel ? ' on' : ''}" data-i="${i}">${icon(x.icon || 'dot', 15)}<span class="pal-label">${fuzzyHtml(x.label, x.key ? [] : m.idx)}</span>${x.sub ? `<span class="pal-sub">${esc(x.sub)}</span>` : ''}<span class="pal-kind">${rec ? 'recente' : esc(x.hint || x.kind)}</span></div>`).join('')
+      : `<div class="pal-empty">Nada encontrado${!isCmd && !files.length && S.repo ? ' (carregando arquivos…)' : ''}</div>`;
+    list.querySelector('.pal-item.on')?.scrollIntoView({ block: 'nearest' });
+  };
+  const run = i => {
+    const it = shown[i]?.x; if (!it) return;
+    store.set('palRecent', [it.id, ...recent.filter(x => x !== it.id)].slice(0, 25));
+    handle.close();
+    setTimeout(() => it.run(), 0);
+  };
+  input.addEventListener('input', () => { sel = 0; paint(); });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(shown.length - 1, sel + 1); paint(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, sel - 1); paint(); }
+    else if (e.key === 'Enter') { e.preventDefault(); run(sel); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); handle.close(); }
+  });
+  list.addEventListener('mousemove', e => { const it = e.target.closest('.pal-item'); if (it && +it.dataset.i !== sel) { sel = +it.dataset.i; list.querySelectorAll('.pal-item').forEach(x => x.classList.toggle('on', +x.dataset.i === sel)); } });
+  list.addEventListener('click', e => { const it = e.target.closest('.pal-item'); if (it) run(+it.dataset.i); });
+  paint();
+  if (mode !== 'cmd') { files = await palLoadFiles(); if (back.isConnected) paint(); }
+}
+
+function columnsMenu(x, y) {
+  showMenu(x, y, [{ header: 'Colunas do grafo' },
+    { label: 'Grafo', icon: 'check', disabled: true }, { label: 'Mensagem do commit', icon: 'check', disabled: true },
+    ...COLS.map(c => ({ label: c.label, icon: S.colHidden[c.k] ? null : 'check', action: () => {
+      S.colHidden[c.k] = !S.colHidden[c.k]; store.set('colHidden', S.colHidden); applyColWidths(); rerenderRows();
+    } })),
+    '-', { label: 'Mostrar todas', icon: 'eye', disabled: !Object.values(S.colHidden).some(Boolean), action: () => { S.colHidden = {}; store.set('colHidden', {}); applyColWidths(); rerenderRows(); } }]);
+}
 // Só troca a classe de seleção, sem recriar as linhas: recriar no 1º clique impedia o duplo clique.
-function markSelected() { $$('#rows .row').forEach(r => r.classList.toggle('sel', S.commits[+r.dataset.i]?.sha === S.selected)); }
+function markSelected() {
+  $$('#rows .row').forEach(r => { const s = S.commits[+r.dataset.i]?.sha; r.classList.toggle('sel', S.multi.size ? S.multi.has(s) : s === S.selected); });
+}
 
 function renderGraphFilter() {
   const el = $('#graph-filter'), f = graphFilter();
@@ -1095,21 +1571,23 @@ function wipMsgHtml() {
 }
 
 function pillHtml(r, color) {
-  let ic;
-  if (r.type === 'local') ic = (r.current ? icon('check', 12) : '') + icon('laptop', 12) + (r.remoteToo ? icon('cloud', 12) : '');
-  else if (r.type === 'remote') ic = icon('cloud', 12);
-  else if (r.type === 'tag') ic = icon('tag', 12);
-  else ic = icon('git-commit', 12);
+  let ic, pre = '';
+  if (r.type === 'local') { pre = r.current ? icon('check', 13) : ''; ic = icon('laptop', 13) + (r.remoteToo ? icon('cloud', 13) : ''); }
+  else if (r.type === 'remote') ic = icon('cloud', 13);
+  else if (r.type === 'tag') { pre = icon('tag', 12); ic = ''; }
+  else { pre = icon('git-commit', 12); ic = ''; }
   const title = r.type === 'local' ? `Branch local ${r.name}${r.current ? ' (atual)' : ''}${r.remoteToo ? ` — sincronizado com ${r.remoteToo}` : ''}`
     : r.type === 'remote' ? `Branch remoto ${r.name}` : r.type === 'tag' ? `Tag ${r.name}` : 'HEAD destacado';
   const drag = r.type === 'local' || r.type === 'remote';
-  return `<span class="pill ${r.type}${r.current ? ' current' : ''}" draggable="${drag}" data-rtype="${r.type}" data-rname="${esc(r.name)}" style="--pc:${color}" title="${esc(title)}${drag ? ' · arraste para merge/rebase' : ''}">${ic}<span class="pn">${esc(r.name)}</span></span>`;
+  const pr = prForRef(r);
+  if (pr) ic += `<span class="pill-pr" title="${esc(prNum(pr))} ${esc(pr.title)}">${icon('pr', 11)}</span>`;
+  return `<span class="pill ${r.type}${r.current ? ' current' : ''}" draggable="${drag}" data-rtype="${r.type}" data-rname="${esc(r.name)}" style="--pc:${color}" title="${esc(title)}${drag ? ' · arraste para merge/rebase' : ''}">${pre}<span class="pn">${esc(r.name)}</span>${ic ? `<span class="pill-ic">${ic}</span>` : ''}</span>`;
 }
 
 function rowHtml(i) {
   const c = S.commits[i], r = S.rows[i], color = laneColor(r.color);
   const cls = ['row'];
-  if (c.sha === S.selected) cls.push('sel');
+  if (S.multi.size ? S.multi.has(c.sha) : c.sha === S.selected) cls.push('sel');
   if (c.wip) cls.push('wip');
   if (c.sha === S.state.head.sha) cls.push('head');
   if (S.search.set && !c.wip) cls.push(S.search.set.has(i) ? 'found' : 'dim');
@@ -1120,15 +1598,27 @@ function rowHtml(i) {
     if (list.length > 1) refs += `<span class="more" data-more="${c.sha}" title="${esc(list.slice(1).map(x => x.name).join('\n'))}">+${list.length - 1}</span>`;
     refs += '<span class="ref-line"></span>';
   }
-  const msg = c.wip ? wipMsgHtml() : esc(c.subject);
+  const msg = c.wip ? wipMsgHtml() : esc(c.subject) + (c.preview ? `<span class="c-prev">${esc(c.preview)}</span>` : '');
   return `<div class="${cls.join(' ')}" data-i="${i}" style="top:${i * ROW_H}px;--lc:${color}">` +
-    `<div class="c-refs">${refs}</div><div class="c-graph"></div><div class="c-msg" title="${c.wip ? '' : esc(c.subject)}">${msg}</div>` +
+    `<div class="c-refs">${refs}</div><div class="c-graph"></div><div class="c-msg" title="${c.wip ? '' : esc(c.subject + (c.preview ? '\n\n' + c.preview.replace(/ \| /g, '\n') : ''))}">${msg}</div>` +
     `<div class="c-author" title="${esc(c.email)}">${esc(c.author)}</div>` +
     `<div class="c-date" title="${c.wip ? '' : esc(relTime(c.time))}">${c.wip ? '' : fmtDate(c.time)}</div>` +
     `<div class="c-sha">${c.wip ? '' : c.sha.slice(0, 7)}</div></div>`;
 }
 
 let bgColor = '#1c1f25', headRing = '#ffffff';
+// centro do nó: a cor do branch escurecida (no tema claro, só um pouco)
+const _nodeFill = new Map();
+function nodeFill(hex) {
+  const key = hex + bgColor;
+  if (!_nodeFill.has(key)) {
+    const p = s => [1, 3, 5].map(i => parseInt(s.slice(i, i + 2), 16));
+    const [a, b] = [p(hex), p(bgColor.length === 7 ? bgColor : '#1c1f25')];
+    const k = document.documentElement.dataset.theme === 'light' ? 0.25 : 0.45;
+    _nodeFill.set(key, `rgb(${a.map((v, i) => Math.round(v * (1 - k) + b[i] * k)).join(',')})`);
+  }
+  return _nodeFill.get(key);
+}
 function drawGraph(first, last) {
   const cv = $('#graph-canvas'), w = graphWidth(), hgt = Math.max(1, (last - first) * ROW_H), dpr = window.devicePixelRatio || 1;
   cv.style.top = first * ROW_H + 'px'; cv.style.width = w + 'px'; cv.style.height = hgt + 'px';
@@ -1166,7 +1656,7 @@ function drawGraph(first, last) {
   ctx.setLineDash([]);
 
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.font = '700 8.5px Inter, "Segoe UI", "Noto Sans", sans-serif';
+  ctx.font = '700 8px Inter, "Segoe UI", "Noto Sans", sans-serif';
   const headSha = S.state.head.sha;
   for (let i = first; i < last; i++) {
     const c = S.commits[i], r = S.rows[i], x = X(r.col), y = i * ROW_H + ROW_H / 2 - off, col = laneColor(r.color);
@@ -1178,8 +1668,9 @@ function drawGraph(first, last) {
     if (c.sha === headSha) {
       ctx.strokeStyle = headRing; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, (r.merge ? 5 : NODE_R) + 3, 0, 7); ctx.stroke();
     }
-    if (r.merge) { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.fill(); continue; }
+    if (r.merge) { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, 5.5, 0, 7); ctx.fill(); continue; }
     ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, NODE_R, 0, 7); ctx.fill();
+    ctx.fillStyle = nodeFill(col); ctx.beginPath(); ctx.arc(x, y, NODE_R - 2.5, 0, 7); ctx.fill();
     ctx.fillStyle = '#fff'; ctx.fillText(initials(c.author), x, y + 0.5);
   }
 }
@@ -1194,7 +1685,8 @@ function scrollToRow(i, center) {
 
 function selectCommit(sha, scroll = true) {
   if (!sha) return;
-  S.selected = sha;
+  S.selected = sha; S.anchor = sha;
+  S.multi.clear();
   if (scroll) scrollToSha(sha); else renderRows();
   markSelected();
   showDetail(sha);
@@ -1213,8 +1705,13 @@ function initGraph() {
       const x = e.clientX, y = e.clientY;
       return showMenu(x, y, [{ header: 'Referências neste commit' }, ...list.map(r => ({ label: r.name, icon: { local: 'laptop', remote: 'cloud', tag: 'tag', head: 'git-commit' }[r.type], action: () => setTimeout(() => refMenu(x, y, r.type, r.name), 0) }))]);
     }
-    const c = rowAt(e); if (c) { selectCommit(c.sha, false); sc.focus({ preventScroll: true }); }
+    const c = rowAt(e); if (!c) return;
+    sc.focus({ preventScroll: true });
+    if ((e.metaKey || e.ctrlKey) && !c.wip) return toggleMulti(c.sha);
+    if (e.shiftKey && !c.wip) return rangeMulti(c.sha);
+    selectCommit(c.sha, false);
   });
+  rows.addEventListener('mousedown', e => { if (e.shiftKey && e.target.closest('.row')) e.preventDefault(); });
   rows.addEventListener('dblclick', e => {
     const p = e.target.closest('.pill');
     if (p) {
@@ -1228,7 +1725,8 @@ function initGraph() {
   rows.addEventListener('contextmenu', e => {
     const c = rowAt(e); if (!c) return;
     e.preventDefault();
-    if (S.selected !== c.sha) selectCommit(c.sha, false);
+    if (S.multi.size > 1 && S.multi.has(c.sha)) return multiMenu(e.clientX, e.clientY);
+    if (S.selected !== c.sha || S.multi.size) selectCommit(c.sha, false);
     const p = e.target.closest('.pill');
     if (p) refMenu(e.clientX, e.clientY, p.dataset.rtype, p.dataset.rname);
     else if (c.wip) wipMenu(e.clientX, e.clientY);
@@ -1320,6 +1818,7 @@ function updateSearchCount() {
 
 const stashBySha = sha => S.state?.stashes.find(s => s.sha === sha);
 function showDetail(sha) {
+  if (S.multi.size > 1) return showMultiDetail();
   if (!sha) return;
   if (sha === 'WIP') return renderWip(true);
   loadCommitDetail(sha);
@@ -1387,7 +1886,7 @@ function fileListHtml(files, rowFn, scope, dirActs = '') {
   return walk(root, '', 0);
 }
 function fileTools() {
-  const seg = (v, ic, label) => h('button', { class: 'seg-btn' + (settings.fileView === v ? ' on' : ''), title: label === 'Árvore' ? 'Agrupar por pastas' : 'Lista com o caminho completo',
+  const seg = (v, ic, label) => h('button', { class: 'seg-btn' + (settings.fileView === v ? ' on' : ''), title: label === 'Tree' ? 'Agrupar por pastas' : 'Lista com o caminho completo',
     html: `${icon(ic, 14)}<span>${label}</span>`, onclick: () => setFileView({ fileView: v }) });
   const sortLabel = { path: 'Ordenar por caminho', name: 'Ordenar por nome do arquivo', status: 'Ordenar por tipo de alteração' };
   return h('div', { class: 'file-tools' },
@@ -1396,7 +1895,7 @@ function fileTools() {
       showMenu(r.left, r.bottom + 4, [{ header: 'Ordenar arquivos' }, ...Object.entries(sortLabel).map(([v, l]) =>
         ({ label: l.replace('Ordenar por ', 'Por '), icon: settings.fileSort === v ? 'check' : null, action: () => setFileView({ fileSort: v }) }))]);
     } }),
-    h('div', { class: 'seg' }, seg('path', 'list', 'Caminho'), seg('tree', 'tree', 'Árvore')));
+    h('div', { class: 'seg' }, seg('path', 'list', 'Path'), seg('tree', 'tree', 'Tree')));
 }
 function setFileView(patch) {
   Object.assign(settings, patch); saveSettings();
@@ -1448,6 +1947,20 @@ function renderCommitDetail(d, stash) {
   }, 'commit') + (d.truncated ? '<div class="empty muted" style="padding:6px 16px">(lista truncada)</div>' : '');
   if (!d.files.length) fl.innerHTML = '<div class="d-loading">Nenhum arquivo alterado.</div>';
   el.append(top, msg, who, fh, d.files.length ? fileTools() : null, fl);
+  updateWipBanner();
+}
+
+// Faixa no topo do painel de qualquer commit: volta para as alterações não commitadas com um clique.
+function updateWipBanner() {
+  const el = $('#detail');
+  if (!el || S.selected === 'WIP' || !S.state) return;
+  el.querySelector(':scope > .wip-banner')?.remove();
+  if (!S.hasWip || S.detailMode === 'wip') return;
+  const n = S.wipCount, op = S.state.operation;
+  el.prepend(h('button', { class: 'wip-banner', title: 'Ver as alterações e fazer o commit', onclick: () => selectCommit('WIP') },
+    h('span', { class: 'wb-ic', html: icon(op ? 'alert' : 'pencil', 14) }),
+    h('span', { class: 'wb-txt' }, op ? `${OP_NAMES[op] || op} em andamento` : `${n} ${n === 1 ? 'alteração não commitada' : 'alterações não commitadas'}`),
+    h('span', { class: 'wb-go' }, 'Ver e commitar', h('span', { html: icon('arrow-right', 13) }))));
 }
 
 function draft() {
@@ -1467,25 +1980,25 @@ function buildWip() {
       } }, h('span', { class: 'tcaret', html: icon('caret-down', 14) }), h('span', { class: 'sec-title' }, title), h('span', { class: 'count' })),
       btn ? h('button', { class: 'btn xs ' + (btn.cls || ''), onclick: btn.fn }, btn.label) : null),
     h('div', { class: 'flist' }));
-  const summary = h('input', { type: 'text', id: 'cb-summary', placeholder: 'Resumo do commit', maxlength: 500, spellcheck: 'true', value: d.summary });
-  const bodyTa = h('textarea', { id: 'cb-body', placeholder: 'Descrição (opcional)', rows: 3, spellcheck: 'true' });
+  const summary = h('input', { type: 'text', id: 'cb-summary', placeholder: 'Commit summary', maxlength: 500, spellcheck: 'true', value: d.summary });
+  const bodyTa = h('textarea', { id: 'cb-body', placeholder: 'Description', rows: 3, spellcheck: 'true' });
   bodyTa.value = d.body;
   const bodyH = store.get('cbBodyH', 0); if (bodyH) bodyTa.style.height = bodyH + 'px';
   const amend = h('input', { type: 'checkbox', id: 'cb-amend' }); amend.checked = S.amend;
   const grip = h('div', { class: 'wip-grip', title: 'Arraste para dar mais espaço aos arquivos ou à mensagem' }, h('span'));
   el.append(h('div', { class: 'wip-panel' },
     h('div', { class: 'wip-head' },
-      h('button', { class: 'btn icon danger-outline', title: 'Descartar TODAS as alterações…', html: icon('trash', 16), onclick: discardAll }),
+      h('button', { class: 'btn icon danger-outline', title: 'Discard all changes…', html: icon('trash', 16), onclick: discardAll }),
       h('div', { class: 'wip-title', id: 'wip-title' }),
-      h('button', { class: 'icon-btn', title: 'Guardar tudo num stash…', html: icon('stash', 16), onclick: () => stashDialog() })),
+      h('button', { class: 'icon-btn', title: 'Stash all changes…', html: icon('stash', 16), onclick: () => stashDialog() })),
     fileTools(),
     h('div', { class: 'wip-sections' },
-      sec('sec-conflicts', 'Conflitos', null, 'conflict'),
-      sec('sec-unstaged', 'Não preparados', { label: 'Preparar tudo', cls: 'stage-all', fn: () => act('Preparando tudo…', () => rpost('stage-all')) }),
-      sec('sec-staged', 'Preparados', { label: 'Remover tudo', fn: () => act('Removendo do stage…', () => rpost('unstage-all')) })),
+      sec('sec-conflicts', 'Conflicted Files', null, 'conflict'),
+      sec('sec-unstaged', 'Unstaged Files', { label: 'Stage All Changes', cls: 'stage-all', fn: () => act('Staging all changes…', () => rpost('stage-all')) }),
+      sec('sec-staged', 'Staged Files', { label: 'Unstage All Changes', cls: 'unstage-all', fn: () => act('Unstaging all changes…', () => rpost('unstage-all')) })),
     h('div', { class: 'commit-box' },
       grip,
-      h('label', { class: 'check cb-amend', title: 'Substitui o último commit (git commit --amend)' }, amend, 'Emendar o último commit'),
+      h('label', { class: 'check cb-amend', title: 'Substitui o último commit (git commit --amend)' }, amend, 'Amend previous commit'),
       h('div', { class: 'cb-msg' },
         h('div', { class: 'cb-summary-wrap' }, summary, h('span', { id: 'cb-count' })),
         bodyTa),
@@ -1522,14 +2035,14 @@ function wipRowHtml(f, kind, depth = 0, nameOnly = false) {
   const active = S.diff?.mode === 'wip' && S.diff.kind === kind && S.diff.path === f.path ? ' active' : '';
   let acts = '';
   if (kind === 'unstaged' || kind === 'untracked')
-    acts = `<button class="icon-btn discard" data-fact="discard" title="${kind === 'untracked' ? 'Excluir arquivo' : 'Descartar alterações'}">${icon('trash', 13)}</button><button class="icon-btn stage" data-fact="stage" title="Preparar (stage)">${icon('plus', 15)}</button>`;
-  else if (kind === 'staged') acts = `<button class="icon-btn discard" data-fact="unstage" title="Remover do stage">${icon('minus', 15)}</button>`;
-  else if (kind === 'conflicted') acts = `<button class="icon-btn stage" data-fact="resolved" title="Marcar como resolvido">${icon('check', 14)}</button>`;
+    acts = `<button class="icon-btn discard" data-fact="discard" title="${kind === 'untracked' ? 'Delete file' : 'Discard changes'}">${icon('trash', 13)}</button><button class="icon-btn stage" data-fact="stage" title="Stage file">${icon('plus', 15)}</button>`;
+  else if (kind === 'staged') acts = `<button class="icon-btn discard" data-fact="unstage" title="Unstage file">${icon('minus', 15)}</button>`;
+  else if (kind === 'conflicted') acts = `<button class="icon-btn stage" data-fact="resolved" title="Mark resolved">${icon('check', 14)}</button>`;
   return `<div class="frow${active}" data-kind="${kind}" data-path="${esc(f.path)}"${f.oldPath ? ` data-old="${esc(f.oldPath)}"` : ''} data-status="${esc(f.status)}" style="--depth:${depth}" title="${esc(f.path)}">${statusBadge(f.status)}${pathHtml(f.path, f.oldPath, nameOnly)}<span class="facts">${acts}</span></div>`;
 }
 const DIR_ACTS = {
-  unstaged: `<button class="icon-btn stage" data-dact="stage" title="Preparar a pasta inteira">${icon('plus', 15)}</button>`,
-  staged: `<button class="icon-btn discard" data-dact="unstage" title="Remover a pasta do stage">${icon('minus', 15)}</button>`,
+  unstaged: `<button class="icon-btn stage" data-dact="stage" title="Stage folder">${icon('plus', 15)}</button>`,
+  staged: `<button class="icon-btn discard" data-dact="unstage" title="Unstage folder">${icon('minus', 15)}</button>`,
 };
 
 function renderWip(full) {
@@ -1548,11 +2061,11 @@ function renderWip(full) {
   };
   fill('sec-conflicts', s.conflicted, 'conflicted', '');
   $('#sec-conflicts').hidden = !s.conflicted.length;
-  fill('sec-unstaged', s.unstaged, 'unstaged', 'Nenhuma alteração pendente');
-  fill('sec-staged', s.staged, 'staged', 'Nada preparado — clique no + dos arquivos');
+  fill('sec-unstaged', s.unstaged, 'unstaged', 'No unstaged changes');
+  fill('sec-staged', s.staged, 'staged', 'No staged files');
   const where = st.head.branch || (st.head.sha ? 'HEAD destacado' : 'repositório vazio');
   const title = $('#wip-title');
-  title.innerHTML = `<span class="wt-n">${S.wipCount} ${S.wipCount === 1 ? 'alteração' : 'alterações'} em</span><span class="wt-branch" title="${esc(where)}">${esc(where)}</span>` +
+  title.innerHTML = `<span class="wt-n">${S.wipCount} file ${S.wipCount === 1 ? 'change' : 'changes'} on</span><span class="wt-branch" title="${esc(where)}">${esc(where)}</span>` +
     (s.truncated ? '<span class="muted sm">(lista truncada)</span>' : '');
   if (st.operation && st.opInfo.message && S.opPrefilled !== st.operation) {
     const sm = $('#cb-summary'), bd = $('#cb-body');
@@ -1575,11 +2088,11 @@ function updateCommitButton() {
   const n = s.staged.length;
   let label, enabled, hint = '', mode = 'commit';
   if (s.conflicted.length) { label = 'Resolva os conflitos primeiro'; enabled = false; hint = `${s.conflicted.length} arquivo(s) em conflito.`; }
-  else if (op && op !== 'merge') { label = `Continuar ${OP_NAMES[op] || op}`; enabled = true; mode = 'continue'; hint = 'Prepare os arquivos resolvidos e continue.'; }
-  else if (op === 'merge') { label = 'Concluir merge (commit)'; enabled = !!summary; }
-  else if (amend) { label = 'Emendar o último commit'; enabled = !!summary; }
-  else if (!n) { label = 'Prepare arquivos para commitar'; enabled = false; hint = s.unstaged.length ? 'Use “Preparar tudo” ou o + de cada arquivo (ou prepare trechos no diff).' : ''; }
-  else { label = `Commit de ${n} arquivo${n > 1 ? 's' : ''}`; enabled = !!summary; hint = summary ? `${MOD}+Enter para commitar` : 'Escreva um resumo para o commit.'; }
+  else if (op && op !== 'merge') { label = `Continue ${OP_NAMES[op] || op}`; enabled = true; mode = 'continue'; hint = 'Faça stage dos arquivos resolvidos e continue.'; }
+  else if (op === 'merge') { label = 'Commit Merge'; enabled = !!summary; }
+  else if (amend) { label = 'Amend Previous Commit'; enabled = !!summary; }
+  else if (!n) { label = 'Stage Changes to Commit'; enabled = false; hint = s.unstaged.length ? 'Use “Stage All Changes” ou o + de cada arquivo (ou trechos no diff).' : ''; }
+  else { label = `Commit Changes to ${n} File${n > 1 ? 's' : ''}`; enabled = !!summary; hint = summary ? `${MOD}+Enter para commitar` : 'Escreva o commit summary.'; }
   btn.textContent = label; btn.disabled = !enabled; btn.dataset.mode = mode;
   $('#cb-hint').textContent = hint;
 }
@@ -1638,7 +2151,7 @@ function initDetail() {
       if (fact) { e.stopPropagation(); return fileAction(fact.dataset.fact, row.dataset.kind, row.dataset.path); }
       return openDiff({ mode: 'wip', kind: row.dataset.kind, path: row.dataset.path, oldPath: row.dataset.old, status: row.dataset.status });
     }
-    if (row.dataset.sha) openDiff({ mode: 'commit', sha: row.dataset.sha, path: row.dataset.path, oldPath: row.dataset.old, status: row.dataset.status });
+    if (row.dataset.sha) openDiff({ mode: 'commit', sha: row.dataset.sha, base: row.dataset.base || '', path: row.dataset.path, oldPath: row.dataset.old, status: row.dataset.status });
   });
   el.addEventListener('dblclick', e => {
     const row = e.target.closest('.frow'); if (!row || !row.dataset.kind || e.target.closest('[data-fact], [data-dact]')) return;
@@ -1690,7 +2203,7 @@ function revokeUrls() { for (const u of S.diff?.urls || []) URL.revokeObjectURL(
 function markActiveFiles() {
   for (const r of $$('#detail .frow')) {
     const d = S.diff;
-    const on = !!d && r.dataset.path === d.path && (d.mode === 'wip' ? r.dataset.kind === d.kind : r.dataset.sha === d.sha);
+    const on = !!d && r.dataset.path === d.path && (d.mode === 'wip' ? r.dataset.kind === d.kind : r.dataset.sha === d.sha && (r.dataset.base || '') === (d.base || ''));
     r.classList.toggle('active', on);
   }
 }
@@ -1711,6 +2224,7 @@ async function syncDiffWithState() {
 
 async function loadDiff(keepScroll) {
   const d = S.diff; if (!d) return;
+  $('#diff-body').classList.remove('mg-mode'); $('#diff-body').onchange = null; $('#diff-body').onclick = null;
   const token = (d.token = {});
   const body = $('#diff-body'), scroll = keepScroll ? body.scrollTop : 0;
   renderDiffHeader();
@@ -1719,7 +2233,7 @@ async function loadDiff(keepScroll) {
     const ctx = settings.diffCtx;
     let res;
     if (d.kind === 'conflicted') res = await rget('conflict-file', { path: d.path });
-    else if (d.mode === 'commit') res = await rget('diff', { sha: d.sha, path: d.path, oldPath: d.oldPath, context: ctx });
+    else if (d.mode === 'commit') res = await rget('diff', { sha: d.sha, base: d.base || '', path: d.path, oldPath: d.oldPath, context: ctx });
     else res = await rget('wipdiff', { kind: d.kind, path: d.path, oldPath: d.oldPath, context: ctx });
     if (S.diff !== d || d.token !== token) return;
     d.res = res;
@@ -1735,7 +2249,7 @@ async function loadDiff(keepScroll) {
 function renderDiffHeader() {
   const d = S.diff, hd = $('#diff-head'); hd.innerHTML = '';
   const i = d.path.lastIndexOf('/');
-  const where = d.mode === 'commit' ? `commit ${d.sha.slice(0, 7)}` : KIND_LABEL[d.kind];
+  const where = d.mode === 'commit' ? (d.base ? `${d.base.slice(0, 7)} → ${d.sha.slice(0, 7)}` : `commit ${d.sha.slice(0, 7)}`) : KIND_LABEL[d.kind];
   const btn = (label, ic, fn, cls = '') => h('button', { class: 'btn sm ' + cls, onclick: fn, html: (ic ? icon(ic, 13) : '') + esc(label) });
   const ib = (ic, title, fn) => h('button', { class: 'icon-btn', title, html: icon(ic, 16), onclick: fn });
   const tools = h('div', { class: 'dh-tools' });
@@ -1826,6 +2340,74 @@ function wordHl(hk) {
   }
   return (hk._hl = hl);
 }
+// ---------------------------------------------------------------- destaque de sintaxe (highlight.js em web/vendor)
+const SX_LANG = { js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript', ts: 'typescript', tsx: 'typescript', mts: 'typescript',
+  cts: 'typescript', py: 'python', rb: 'ruby', kt: 'kotlin', kts: 'kotlin', swift: 'swift', java: 'java', go: 'go', rs: 'rust', sh: 'bash', zsh: 'bash',
+  bash: 'bash', yml: 'yaml', yaml: 'yaml', json: 'json', jsonc: 'json', css: 'css', scss: 'scss', less: 'less', html: 'xml', htm: 'xml', xml: 'xml',
+  svg: 'xml', vue: 'xml', plist: 'xml', md: 'markdown', sql: 'sql', toml: 'ini', ini: 'ini', properties: 'ini', php: 'php', c: 'c', h: 'c', cpp: 'cpp',
+  cc: 'cpp', hpp: 'cpp', cs: 'csharp', m: 'objectivec', mm: 'objectivec', lua: 'lua', pl: 'perl', r: 'r', graphql: 'graphql', gql: 'graphql', mk: 'makefile' };
+function sxLang(path) {
+  if (!window.hljs || settings.syntax === false || !path) return null;
+  const base = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
+  const ext = base === 'makefile' ? 'mk' : base.includes('.') ? base.slice(base.lastIndexOf('.') + 1) : '';
+  const lang = SX_LANG[ext] || ext;
+  return lang && hljs.getLanguage(lang) ? lang : null;
+}
+// Destaca um bloco inteiro (assim comentários e strings de várias linhas saem certos) e devolve o HTML de cada linha.
+function sxLines(lines, lang) {
+  if (!lang || !lines.length || lines.length > 6000 || lines.some(l => l.length > 3000)) return null;
+  let html;
+  try { html = hljs.highlight(lines.join('\n'), { language: lang, ignoreIllegals: true }).value; } catch { return null; }
+  const out = [], stack = [];
+  let cur = '', m;
+  const re = /(<span[^>]*>)|(<\/span>)|([^<]+)/g;
+  while ((m = re.exec(html))) {
+    if (m[1]) { stack.push(m[1]); cur += m[1]; }
+    else if (m[2]) { stack.pop(); cur += m[2]; }
+    else {
+      const parts = m[3].split('\n');
+      for (let i = 0; i < parts.length; i++) {
+        if (i > 0) { cur += '</span>'.repeat(stack.length); out.push(cur); cur = stack.join(''); }
+        cur += parts[i];
+      }
+    }
+  }
+  out.push(cur);
+  return out.length === lines.length ? out : null;
+}
+// Marca o trecho alterado [ini, fim) por cima do HTML já colorido, sem quebrar o aninhamento das tags.
+function sxMark(html, r) {
+  if (!r || r[1] <= r[0]) return html;
+  let pos = 0, out = '', inMark = false, m;
+  const re = /<[^>]+>|&[#a-z0-9]+;|[^<&]/gi;
+  while ((m = re.exec(html))) {
+    const t = m[0];
+    if (t[0] === '<') { out += inMark ? '</span>' + t + '<span class="wd">' : t; continue; }
+    const want = pos >= r[0] && pos < r[1];
+    if (want && !inMark) { out += '<span class="wd">'; inMark = true; }
+    else if (!want && inMark) { out += '</span>'; inMark = false; }
+    out += t; pos++;
+  }
+  return inMark ? out + '</span>' : out;
+}
+function hunkSx(hk) {
+  if (hk._sx !== undefined) return hk._sx;
+  const lang = sxLang(S.diff?.path);
+  if (!lang) return (hk._sx = null);
+  const oldI = [], newI = [];
+  hk.lines.forEach((L, i) => { if (L.t === ' ' || L.t === '-') oldI.push(i); if (L.t === ' ' || L.t === '+') newI.push(i); });
+  const o = sxLines(oldI.map(i => hk.lines[i].s.replace(/\r$/, '')), lang), n = sxLines(newI.map(i => hk.lines[i].s.replace(/\r$/, '')), lang);
+  if (!o || !n) return (hk._sx = null);
+  const res = new Array(hk.lines.length);
+  oldI.forEach((li, k) => { if (hk.lines[li].t === '-') res[li] = o[k]; });
+  newI.forEach((li, k) => { res[li] = n[k]; });
+  return (hk._sx = res);
+}
+function codeLine(hk, li, r) {
+  const sx = hunkSx(hk)?.[li];
+  return sx != null ? sxMark(sx, r) : codeHtml(hk.lines[li].s, r);
+}
+
 function codeHtml(s, r) {
   if (!r || r[1] <= r[0]) return esc(s);
   return esc(s.slice(0, r[0])) + '<span class="wd">' + esc(s.slice(r[0], r[1])) + '</span>' + esc(s.slice(r[1]));
@@ -1882,7 +2464,7 @@ function unifiedRows(hk, pickable, pre) {
     if (L.t === '\\') { out += `<div class="dl meta"><span class="ln"></span><span class="ln"></span><span class="sg"></span><span class="code">${esc(L.s)}</span></div>`; return; }
     const cls = L.t === '+' ? 'add' : L.t === '-' ? 'del' : 'ctx';
     const pick = pickable && L.t !== ' ';
-    out += `<div class="dl ${cls}${pick ? ' pick' : ''}${pick && sel.has(pre + li) ? ' sel' : ''}" data-l="${li}"${pick ? ' title="Clique para selecionar esta linha"' : ''}><span class="ln">${L.o ?? ''}</span><span class="ln">${L.n ?? ''}</span><span class="sg">${L.t === ' ' ? '' : L.t === '-' ? '−' : '+'}</span><span class="code">${codeHtml(L.s, hl[li])}</span></div>`;
+    out += `<div class="dl ${cls}${pick ? ' pick' : ''}${pick && sel.has(pre + li) ? ' sel' : ''}" data-l="${li}"${pick ? ' title="Clique para selecionar esta linha"' : ''}><span class="ln">${L.o ?? ''}</span><span class="ln">${L.n ?? ''}</span><span class="sg">${L.t === ' ' ? '' : L.t === '-' ? '−' : '+'}</span><span class="code">${codeLine(hk, li, hl[li])}</span></div>`;
   });
   return out;
 }
@@ -1892,7 +2474,7 @@ function splitRows(hk) {
   const cell = (li, side) => {
     if (li == null) return '<span class="ln empty"></span><span class="code empty"></span>';
     const l = L[li], cls = l.t === '-' ? 'del' : l.t === '+' ? 'add' : 'ctx';
-    return `<span class="ln">${side === 'l' ? l.o : l.n}</span><span class="code ${cls}">${codeHtml(l.s, hl[li])}</span>`;
+    return `<span class="ln">${side === 'l' ? l.o : l.n}</span><span class="code ${cls}">${codeLine(hk, li, hl[li])}</span>`;
   };
   let out = '', i = 0;
   while (i < L.length) {
@@ -1909,7 +2491,7 @@ function splitRows(hk) {
 function imageRevs(d) {
   const st = d.status;
   if (d.mode === 'commit') {
-    const parent = S.detailCache.get(d.sha)?.parents?.[0];
+    const parent = d.base || S.detailCache.get(d.sha)?.parents?.[0];
     return { old: st === 'A' || !parent ? null : { rev: parent, path: d.oldPath || d.path }, new: st === 'D' ? null : { rev: d.sha, path: d.path } };
   }
   if (d.kind === 'untracked') return { old: null, new: { rev: 'WORKTREE', path: d.path } };
@@ -2037,32 +2619,141 @@ function renderConflict() {
     body.innerHTML = `<div class="cf-summary">${icon('alert', 16)}<div>${why} Escolha qual versão manter:</div></div><div style="display:flex;gap:8px;flex-wrap:wrap;font-family:var(--font)">${whole}</div>`;
     return;
   }
-  const parsed = (d.conflict = parseConflicts(r.content));
-  let html = parsed.count
-    ? `<div class="cf-summary">${icon('alert', 16)}<div><b>${parsed.count} conflito${parsed.count > 1 ? 's' : ''}</b> neste arquivo. Escolha uma versão em cada bloco (ou edite o arquivo no seu editor) e depois marque como resolvido.</div></div>`
-    : `<div class="cf-summary done">${icon('check', 16)}<div>Nenhum marcador de conflito restante.</div><span class="spacer"></span><button class="btn sm primary" data-cact="resolved">Marcar como resolvido</button></div>`;
-  let ln = 1;
-  const line = (l, cls = '', num = '') => `<div class="cf-line ${cls}"><span class="ln">${num}</span><span class="code">${esc(l.replace(/\r$/, '')) || ' '}</span></div>`;
-  parsed.segs.forEach((seg, si) => {
-    if (seg.type === 'text') {
-      let ls = seg.lines;
-      if (si === parsed.segs.length - 1 && ls[ls.length - 1] === '') ls = ls.slice(0, -1);
-      if (ls.length) html += '<div class="cf-text">' + ls.map(l => line(l, '', ln++)).join('') + '</div>';
-    } else {
-      html += `<div class="cf-block"><div class="cf-bar"><b>Conflito ${seg.idx + 1}</b>
-        <button class="btn xs" data-cact="ours" data-idx="${seg.idx}">Aceitar HEAD</button>
-        <button class="btn xs" data-cact="theirs" data-idx="${seg.idx}">Aceitar incoming</button>
-        <button class="btn xs" data-cact="both" data-idx="${seg.idx}">Aceitar ambos</button></div>`;
-      html += `<div class="cf-side-label">HEAD / ours ${esc(seg.oursLabel)}</div>` + seg.ours.map(l => line(l, 'cf-ours')).join('');
-      if (seg.base.length) html += '<div class="cf-side-label">base comum</div>' + seg.base.map(l => line(l, 'cf-base')).join('');
-      html += `<div class="cf-side-label">incoming / theirs ${esc(seg.theirsLabel)}</div>` + seg.theirs.map(l => line(l, 'cf-theirs')).join('');
-      html += '</div>';
-      ln += seg.raw.length;
-    }
-  });
-  body.innerHTML = html;
+  return renderMergeTool();
 }
 
+// ---------------------------------------------------------------- editor de conflitos: A (HEAD) | B (incoming) em cima, resultado editável embaixo
+function mergeOutput(parsed, picks) {
+  const out = [];
+  for (const s of parsed.segs) {
+    if (s.type === 'text') out.push(...s.lines);
+    else { const p = picks[s.idx]; if (p?.length) for (const side of p) out.push(...s[side]); else out.push(...s.raw); }
+  }
+  return out.join('\n');
+}
+function renderMergeTool() {
+  const d = S.diff, r = d.res, body = $('#diff-body');
+  const parsed = (d.conflict = parseConflicts(r.content));
+  if (!d.merge || d.merge.src !== r.content || d.merge.path !== d.path) d.merge = { src: r.content, path: d.path, picks: {}, edited: null, cur: 0 };
+  const M = d.merge, n = parsed.count, lang = sxLang(d.path);
+  body.classList.add('mg-mode');
+  const marker = l => /^(<{7}|={7}$|>{7}|\|{7})/.test(l.replace(/\r$/, ''));
+  const hlLines = lines => sxLines(lines.map(l => l.replace(/\r$/, '')), lang) || lines.map(l => esc(l.replace(/\r$/, '')));
+  // ----- painéis A e B
+  const pane = side => {
+    const rows = [], lines = [];
+    parsed.segs.forEach((s, si) => {
+      if (s.type === 'text') {
+        let ls = s.lines; if (si === parsed.segs.length - 1 && ls[ls.length - 1] === '') ls = ls.slice(0, -1);
+        ls.forEach(l => { rows.push({ k: null }); lines.push(l); });
+      } else {
+        rows.push({ head: s.idx });
+        s[side].forEach(l => { rows.push({ k: s.idx }); lines.push(l); });
+        if (!s[side].length) rows.push({ k: s.idx, empty: true });
+      }
+    });
+    const hl = hlLines(lines); let li = 0, num = 0;
+    return rows.map(row => {
+      if (row.head != null) {
+        const on = (M.picks[row.head] || []).includes(side);
+        return `<div class="mg-ch${on ? ' on' : ''}" data-k="${row.head}"><label><input type="checkbox" data-pick="${side}" data-k="${row.head}"${on ? ' checked' : ''}${M.edited != null ? ' disabled' : ''}> Conflito ${row.head + 1}</label><span class="mg-ch-hint">${on ? 'no resultado' : 'clique para usar este lado'}</span></div>`;
+      }
+      if (row.empty) return `<div class="mg-l cf empty" data-k="${row.k}"><span class="ln"></span><span class="code">(nada deste lado)</span></div>`;
+      const code = hl[li++]; num++;
+      const on = row.k != null && (M.picks[row.k] || []).includes(side);
+      return `<div class="mg-l${row.k != null ? ' cf' + (on ? ' on' : '') : ''}"${row.k != null ? ` data-k="${row.k}"` : ''}><span class="ln">${num}</span><span class="code">${code || ' '}</span></div>`;
+    }).join('');
+  };
+  const out = M.edited ?? mergeOutput(parsed, M.picks);
+  const left = (M.edited ?? out).split('\n').filter(marker).length;
+  const done = n ? Object.keys(M.picks).filter(k => M.picks[k]?.length).length : 0;
+  body.innerHTML = `<div class="mg">
+    <div class="mg-bar">
+      ${n ? `<b>${n} conflito${n > 1 ? 's' : ''}</b><span class="mg-prog">${M.edited != null ? 'resultado editado à mão' : `${done} de ${n} escolhido${n > 1 ? 's' : ''}`}</span>
+      <button class="icon-btn xs" data-mg="prev" title="Conflito anterior">${icon('chevron-up', 15)}</button><button class="icon-btn xs" data-mg="next" title="Próximo conflito">${icon('chevron-down', 15)}</button>
+      <button class="btn xs" data-mg="all-ours"${M.edited != null ? ' disabled' : ''}>Tudo de A (HEAD)</button><button class="btn xs" data-mg="all-theirs"${M.edited != null ? ' disabled' : ''}>Tudo de B (incoming)</button>`
+      : `<span class="mg-prog ok">${icon('check', 14)} Nenhum marcador de conflito no arquivo.</span>`}
+      <span class="spacer"></span>
+      ${M.edited != null ? '<button class="btn xs ghost" data-mg="reset">Descartar edição</button>' : ''}
+      <button class="btn sm" data-mg="save"${out === r.content ? ' disabled' : ''}>Salvar</button>
+      <button class="btn sm primary" data-mg="resolve" title="${left ? 'Ainda há marcadores de conflito no resultado' : 'Salva e marca o arquivo como resolvido (git add)'}">Salvar e marcar como resolvido</button>
+    </div>
+    ${n ? `<div class="mg-top">
+      <div class="mg-pane" data-side="ours"><div class="mg-ph"><span class="mg-tag a">A</span> HEAD (ours) <small>${esc(parsed.segs.find(s => s.type === 'conflict')?.oursLabel || '')}</small></div><div class="mg-code">${pane('ours')}</div></div>
+      <div class="mg-pane" data-side="theirs"><div class="mg-ph"><span class="mg-tag b">B</span> Incoming (theirs) <small>${esc(parsed.segs.find(s => s.type === 'conflict')?.theirsLabel || '')}</small></div><div class="mg-code">${pane('theirs')}</div></div>
+    </div><div class="mg-split" title="Arraste para redimensionar"></div>` : ''}
+    <div class="mg-out"${n ? ` style="height:${store.get('mgOutH', 300)}px"` : ' style="flex:1"'}><div class="mg-ph">Resultado <small>${M.edited != null ? 'editado à mão — as caixas de cima não mudam mais o resultado' : 'edite à vontade; as linhas em vermelho são conflitos ainda sem escolha'}</small><span class="mg-left${left ? '' : ' ok'}">${left ? `${left} marcador${left > 1 ? 'es' : ''} restante${left > 1 ? 's' : ''}` : 'sem marcadores'}</span></div>
+      <div class="mg-ed"><pre class="mg-hl" aria-hidden="true"></pre><textarea class="mg-ta" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea></div></div>
+  </div>`;
+  const ta = body.querySelector('.mg-ta'), pre = body.querySelector('.mg-hl');
+  ta.value = out;
+  const paintOut = () => {
+    const ls = ta.value.split('\n'), hl = hlLines(ls);
+    pre.innerHTML = ls.map((l, i) => `<div class="${marker(l) ? 'mk' : ''}">${hl[i] || ' '}</div>`).join('');
+    pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft;
+  };
+  paintOut();
+  let raf = 0;
+  ta.addEventListener('input', () => {
+    M.edited = ta.value;
+    if (!raf) raf = requestAnimationFrame(() => { raf = 0; paintOut(); });
+    const lb = body.querySelector('.mg-left'), lft = ta.value.split('\n').filter(marker).length;
+    lb.textContent = lft ? `${lft} marcador${lft > 1 ? 'es' : ''} restante${lft > 1 ? 's' : ''}` : 'sem marcadores'; lb.classList.toggle('ok', !lft);
+    body.querySelector('[data-mg="save"]').disabled = ta.value === r.content;
+    if (!body.querySelector('[data-mg="reset"]')) { clearTimeout(ta._t); ta._t = setTimeout(() => { const pos = [ta.selectionStart, ta.scrollTop]; renderMergeTool(); const t2 = $('#diff-body .mg-ta'); t2.focus(); t2.selectionStart = t2.selectionEnd = pos[0]; t2.scrollTop = pos[1]; }, 600); }
+  });
+  ta.addEventListener('scroll', () => { pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft; });
+  ta.addEventListener('keydown', e => { if (e.key === 'Tab') { e.preventDefault(); document.execCommand('insertText', false, '    '); } });
+  // rolagem proporcional entre A e B
+  const codes = [...body.querySelectorAll('.mg-pane .mg-code')];
+  let syncing = false;
+  codes.forEach(c => c.addEventListener('scroll', () => {
+    if (syncing) return; syncing = true;
+    const o = codes.find(x => x !== c), f = c.scrollTop / Math.max(1, c.scrollHeight - c.clientHeight);
+    if (o) o.scrollTop = f * (o.scrollHeight - o.clientHeight);
+    requestAnimationFrame(() => { syncing = false; });
+  }));
+  const goTo = k => {
+    M.cur = Math.max(0, Math.min(n - 1, k));
+    for (const c of codes) { const el = c.querySelector(`.mg-ch[data-k="${M.cur}"]`); if (el) c.scrollTop = el.offsetTop - 40; }
+    body.querySelectorAll('.mg-ch').forEach(x => x.classList.toggle('cur', +x.dataset.k === M.cur));
+    const line = mergeOutput(parsed, M.picks).split('\n').findIndex((l, i, a) => marker(l) && a.slice(0, i).filter(marker).length / 3 >= M.cur);
+    if (M.edited == null && line >= 0) ta.scrollTop = Math.max(0, line * 19 - 40);
+  };
+  if (n) goTo(M.cur);
+  // divisória entre os painéis e o resultado
+  body.querySelector('.mg-split')?.addEventListener('mousedown', e => {
+    e.preventDefault(); const outEl = body.querySelector('.mg-out'), y0 = e.clientY, h0 = outEl.getBoundingClientRect().height;
+    const mv = ev => { outEl.style.height = Math.max(120, Math.min(body.clientHeight - 160, h0 - (ev.clientY - y0))) + 'px'; };
+    const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); document.body.classList.remove('resizing-v'); store.set('mgOutH', Math.round(outEl.getBoundingClientRect().height)); };
+    document.body.classList.add('resizing-v'); document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+  });
+  body.onchange = e => {
+    const cb = e.target.closest('[data-pick]'); if (!cb) return;
+    const k = +cb.dataset.k, side = cb.dataset.pick, cur = (M.picks[k] || []).filter(x => x !== side);
+    if (cb.checked) cur.push(side);  // a ordem dos cliques define a ordem no resultado quando os dois lados são usados
+    M.picks[k] = cur; M.cur = k;
+    const scroll = codes.map(c => c.scrollTop);
+    renderMergeTool();
+    $$('#diff-body .mg-pane .mg-code').forEach((c, i) => { c.scrollTop = scroll[i]; });
+  };
+  body.onclick = async e => {
+    const b2 = e.target.closest('[data-mg]'); if (!b2) return;
+    const a = b2.dataset.mg;
+    if (a === 'prev') return goTo(M.cur - 1);
+    if (a === 'next') return goTo(M.cur + 1);
+    if (a === 'all-ours' || a === 'all-theirs') { for (let k = 0; k < n; k++) M.picks[k] = [a === 'all-ours' ? 'ours' : 'theirs']; return renderMergeTool(); }
+    if (a === 'reset') { M.edited = null; return renderMergeTool(); }
+    const content = ta.value, lft = content.split('\n').filter(marker).length;
+    if (a === 'resolve' && lft && !await confirmDialog({ title: 'Ainda há marcadores de conflito', okText: 'Marcar mesmo assim',
+      message: `O resultado ainda tem ${lft} linha${lft > 1 ? 's' : ''} de marcador (<code>&lt;&lt;&lt;&lt;&lt;&lt;&lt;</code>, <code>=======</code>, <code>&gt;&gt;&gt;&gt;&gt;&gt;&gt;</code>). Marcar como resolvido mesmo assim?` })) return;
+    try { if (content !== r.content) await rpost('write-file', { path: d.path, content }); } catch (err) { return toastError(err); }
+    d.merge = null;
+    if (a === 'resolve') return act('Marcando como resolvido…', () => rpost('resolve', { path: d.path, side: 'resolved' }), { success: `Conflito resolvido: ${d.path}` });
+    toast('Arquivo salvo.', 'ok', '', 2500);
+    await loadDiff(true);
+  };
+}
 async function conflictAction(a, idx) {
   const d = S.diff;
   if (idx == null) return resolveConflict(d.path, a);
@@ -2226,7 +2917,8 @@ async function stashOp(op, s) {
 }
 
 async function doFetch(remote) {
-  await act(remote ? `Fetch de ${remote}…` : 'Fetch de todos os remotos…', () => rpost('fetch', remote ? { remote } : {}), { btn: $('#tb-fetch'), success: 'Fetch concluído.' });
+  const ok = await act(remote ? `Fetch de ${remote}…` : 'Fetch de todos os remotos…', () => rpost('fetch', remote ? { remote } : {}), { btn: $('#tb-fetch'), success: 'Fetch concluído.' });
+  if (ok) loadPrs(true);
 }
 
 async function doPull(mode = settings.pullMode) {
@@ -2259,6 +2951,14 @@ async function doPush({ force = false, choose = false } = {}) {
   const branch = params.branch || hd.branch, remote = params.remote || (hd.upstream || '').split('/')[0] || 'origin';
   await act(force ? 'Force push…' : 'Push…', () => rpost('push', params), { btn: $('#tb-push'), success: r => {
     if (/Everything up-to-date/i.test(r.output)) return 'Nada para enviar: já está atualizado.';
+    const info = S.prs?.available && S.prs.remote === remote ? S.prs : null;
+    if (info && branch !== info.defaultBranch) {
+      const ex = S.prBy.get(branch), k = prKind(info);
+      toast('Push concluído.', 'ok', '', 12000, [ex ? { label: `Ver ${k} ${prNum(ex)}`, cls: 'primary', fn: () => openUrl(ex.url) }
+        : { label: `Criar ${k}`, cls: 'primary', fn: () => createPrDialog(branch) }]);
+      loadPrs(true);
+      return null;
+    }
     const url = r.prUrl || (!hd.upstream ? prLink(S.state.remotes.find(x => x.name === remote), branch) : null);
     if (!url) return 'Push concluído.';
     const kind = /merge_requests/.test(url) || S.state.remotes.find(x => x.name === remote)?.provider === 'gitlab' ? 'merge request' : 'pull request';
@@ -2306,9 +3006,14 @@ async function fileHistory(path) {
 
 // ---------------------------------------------------------------- tema
 
+function themeOf(v) {
+  if (v === 'system') return matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'sober';
+  return v === 'light' || v === 'vivid' ? v : 'sober';
+}
 function applyTheme() {
-  const t = settings.theme === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : settings.theme;
-  document.documentElement.dataset.theme = t === 'light' ? 'light' : 'dark';
+  const t = themeOf(settings.theme);
+  document.documentElement.dataset.theme = t;
+  LANE_COLORS = LANE_PALETTES[t] || LANE_PALETTES.sober;
   const css = getComputedStyle(document.documentElement);
   bgColor = css.getPropertyValue('--bg-1').trim() || bgColor;
   headRing = css.getPropertyValue('--tx-strong').trim() || headRing;
@@ -2553,6 +3258,137 @@ function ignoreItems(path) {
 const ignorePattern = pattern => act('Atualizando .gitignore…', () => rpost('ignore', { pattern }),
   { success: r => (r.already ? `“${pattern}” já estava no .gitignore.` : `Adicionado ao .gitignore: ${pattern}`) });
 
+// ---------------------------------------------------------------- vários commits selecionados
+
+function toggleMulti(sha) {
+  if (!S.multi.size && S.selected && S.selected !== 'WIP') S.multi.add(S.selected);
+  if (S.multi.has(sha)) S.multi.delete(sha); else S.multi.add(sha);
+  S.anchor = sha;
+  afterMulti(sha);
+}
+function rangeMulti(sha) {
+  const from = S.index.get(S.anchor && S.anchor !== 'WIP' ? S.anchor : S.selected), to = S.index.get(sha);
+  if (from == null || to == null) return toggleMulti(sha);
+  S.multi = new Set(S.commits.slice(Math.min(from, to), Math.max(from, to) + 1).filter(c => !c.wip).map(c => c.sha));
+  afterMulti(sha);
+}
+function afterMulti(last) {
+  if (S.multi.size < 2) {
+    const only = S.multi.size ? [...S.multi][0] : last;
+    return selectCommit(only, false);
+  }
+  S.selected = last;
+  markSelected();
+  showMultiDetail();
+}
+// do mais antigo para o mais novo (no grafo, o índice maior é o mais antigo)
+const multiOldestFirst = () => [...S.multi].sort((a, c) => S.index.get(c) - S.index.get(a));
+
+async function showMultiDetail() {
+  S.detailMode = 'multi';
+  const shas = multiOldestFirst(), key = shas.join(',');
+  const el = $('#detail'); el.innerHTML = ''; el.scrollTop = 0;
+  const cur = S.state.head.branch || 'HEAD';
+  const list = h('div', { class: 'multi-list' }, [...shas].reverse().map(s => {
+    const c = S.commits[S.index.get(s)];
+    return h('div', { class: 'multi-item', title: 'Ver só este commit', onclick: () => selectCommit(s) },
+      h('code', null, s.slice(0, 7)), h('span', { class: 'mi-msg' }, c?.subject || ''), h('span', { class: 'muted sm' }, c ? relTime(c.time) : ''));
+  }));
+  const acts = h('div', { class: 'multi-acts' }, h('div', { class: 'd-loading' }, 'Verificando…'));
+  el.append(h('div', { class: 'd-top' },
+    h('div', { class: 'multi-title' }, h('span', { html: icon('git-commit', 16) }), `${shas.length} commits selecionados`,
+      h('button', { class: 'btn xs ghost', title: 'Esc', onclick: () => selectCommit(S.anchor || S.selected, false) }, 'Limpar seleção')),
+    h('div', { class: 'muted sm' }, `${IS_MAC ? '⌘' : 'Ctrl'}+clique adiciona ou tira · Shift+clique seleciona um intervalo`)),
+    acts, h('div', { class: 'files-head' }, 'Commits'), list);
+  const cmp = shas.length === 2 ? h('div', { class: 'multi-compare' }) : null;
+  if (cmp) el.append(cmp);
+  updateWipBanner();
+
+  let info = S.multiInfo?.key === key ? S.multiInfo.data : null;
+  if (!info) {
+    try { info = await rget('multi-info', { shas: key }); }
+    catch (e) { if (S.detailMode === 'multi') { acts.innerHTML = ''; acts.append(h('div', { class: 'd-error' }, e.message)); } return; }
+    S.multiInfo = { key, data: info };
+  }
+  if (S.detailMode !== 'multi' || multiOldestFirst().join(',') !== key) return;
+  const outside = info.commits.filter(c => !c.inHead).map(c => c.sha);
+  const btn = (label, ic, fn, opt = {}) => h('button', { class: 'btn sm ' + (opt.cls || ''), disabled: !!opt.disabled, title: opt.title || '', onclick: fn, html: icon(ic, 14) + esc(label) });
+  acts.innerHTML = '';
+  acts.append(
+    btn(`Juntar em um commit (squash)`, 'merge', () => squashDialog(info.squash), { cls: 'primary', disabled: !info.squash.ok, title: info.squash.reason }),
+    btn(outside.length === shas.length || !outside.length ? `Cherry-pick para ${cur}` : `Cherry-pick de ${outside.length} para ${cur}`, 'cherry', () => cherryPickMany(outside),
+      { disabled: !outside.length, title: outside.length ? 'Aplica os commits no branch atual, do mais antigo para o mais novo' : `Todos já estão em ${cur}` }),
+    btn(`Reverter ${shas.length} commits`, 'undo', () => revertMany(shas)),
+    btn('Copiar SHAs', 'copy', () => copy([...shas].reverse().join('\n'), 'SHAs copiados')));
+  if (!info.squash.ok) acts.append(h('div', { class: 'multi-why muted sm' }, 'Squash indisponível: ' + info.squash.reason));
+  if (cmp) loadCompare(cmp, shas[0], shas[1]);
+}
+
+async function loadCompare(box, base, sha) {
+  box.innerHTML = '<div class="d-loading">Comparando…</div>';
+  let r;
+  try { r = await rget('compare', { base, sha }); } catch (e) { box.innerHTML = ''; box.append(h('div', { class: 'd-error' }, e.message)); return; }
+  if (!box.isConnected) return;
+  const adds = r.files.reduce((a, f) => a + (f.add || 0), 0), dels = r.files.reduce((a, f) => a + (f.del || 0), 0);
+  const fl = h('div', { class: 'flist' });
+  fl.innerHTML = r.files.length ? fileListHtml(r.files, (f, depth, nameOnly) => {
+    const active = S.diff?.mode === 'commit' && S.diff.base === r.base && S.diff.sha === r.sha && S.diff.path === f.path ? ' active' : '';
+    const nums = f.binary ? '<span class="muted">bin</span>' : `<span class="a">+${f.add}</span><span class="d">−${f.del}</span>`;
+    return `<div class="frow${active}" data-sha="${r.sha}" data-base="${r.base}" data-path="${esc(f.path)}"${f.oldPath ? ` data-old="${esc(f.oldPath)}"` : ''} data-status="${esc(f.status)}" style="--depth:${depth}" title="${esc(f.path)}">${statusBadge(f.status)}${pathHtml(f.path, f.oldPath, nameOnly)}<span class="fnum">${nums}</span></div>`;
+  }, 'compare') + (r.truncated ? '<div class="empty muted" style="padding:6px 16px">(lista truncada)</div>' : '')
+    : '<div class="d-loading">Nenhuma diferença entre os dois.</div>';
+  box.innerHTML = '';
+  box.append(h('div', { class: 'files-head', title: `Alterações de ${r.base.slice(0, 7)} até ${r.sha.slice(0, 7)}` },
+    `Diferença ${r.base.slice(0, 7)} → ${r.sha.slice(0, 7)}`, h('span', { class: 'n-add' }, `+${adds}`), h('span', { class: 'n-del' }, `−${dels}`)),
+    r.files.length ? fileTools() : null, fl);
+}
+
+async function squashDialog(info) {
+  const n = info.order.length, cur = S.state.head.branch || 'HEAD';
+  const warn = [];
+  if (info.published) warn.push(`<b>Atenção:</b> esses commits já foram enviados para o remoto. Depois do squash vai ser preciso um <b>force push</b>, e quem já baixou o branch terá que se ajustar.`);
+  if (info.after) warn.push(`${info.after} commit${info.after === 1 ? '' : 's'} depois deles ${info.after === 1 ? 'será reaplicado' : 'serão reaplicados'} por cima (os SHAs mudam).`);
+  const v = await promptDialog({ title: `Juntar ${n} commits em ${cur}`, okText: `Juntar ${n} commits`, danger: info.published, width: 560,
+    message: `Os ${n} commits viram um só, com a mensagem abaixo. Dá para desfazer com ${IS_MAC ? '⌘' : 'Ctrl+'}Z.${warn.length ? '<br><br>' + warn.join('<br>') : ''}`,
+    fields: [{ name: 'message', label: 'Mensagem do commit', type: 'textarea', rows: 9, required: true,
+      value: info.messages.filter(m => m.trim()).join('\n\n') }] });
+  if (!v) return;
+  const shas = info.order;
+  S.multi.clear();
+  const ok = await act(`Juntando ${n} commits…`, () => rpost('squash', { shas, message: v.message }), { success: `${n} commits juntados em um.` });
+  if (ok && S.state.head.sha) selectCommit(S.state.head.sha);
+}
+
+async function cherryPickMany(shas) {
+  const cur = S.state.head.branch || 'HEAD';
+  if (!await confirmDialog({ title: `Cherry-pick de ${shas.length} commit${shas.length === 1 ? '' : 's'}?`, okText: 'Cherry-pick',
+    message: `Aplica ${shas.map(s => b(s.slice(0, 7))).join(', ')} em ${b(cur)}, do mais antigo para o mais novo. Se der conflito, o Polvo para no commit com problema para você resolver.` })) return;
+  S.multi.clear();
+  await act('Cherry-pick…', () => rpost('cherry-pick', { shas }), { success: `Cherry-pick de ${shas.length} commit${shas.length === 1 ? '' : 's'} concluído.` });
+}
+
+async function revertMany(shas) {
+  const newest = [...shas].reverse();
+  if (!await confirmDialog({ title: `Reverter ${shas.length} commits?`, okText: 'Reverter',
+    message: `Cria ${shas.length} commits novos que desfazem ${newest.map(s => b(s.slice(0, 7))).join(', ')} (do mais novo para o mais antigo). O histórico existente não muda.` })) return;
+  S.multi.clear();
+  await act('Revertendo…', () => rpost('revert', { shas: newest }), { success: `${shas.length} commits revertidos.` });
+}
+
+function multiMenu(x, y) {
+  const shas = multiOldestFirst(), info = S.multiInfo?.key === shas.join(',') ? S.multiInfo.data : null;
+  const outside = info ? info.commits.filter(c => !c.inHead).map(c => c.sha) : shas;
+  showMenu(x, y, [
+    { header: `${shas.length} commits selecionados` },
+    { label: 'Juntar em um commit (squash)…', icon: 'merge', disabled: !info?.squash.ok, action: () => squashDialog(info.squash) },
+    { label: `Cherry-pick para ${S.state.head.branch || 'HEAD'}`, icon: 'cherry', disabled: !outside.length, action: () => cherryPickMany(outside) },
+    { label: `Reverter ${shas.length} commits…`, icon: 'undo', action: () => revertMany(shas) },
+    '-',
+    { label: 'Copiar SHAs', icon: 'copy', action: () => copy([...shas].reverse().join('\n'), 'SHAs copiados') },
+    { label: 'Limpar seleção', icon: 'x', action: () => selectCommit(S.anchor || S.selected, false) },
+  ]);
+}
+
 function commitMenu(x, y, c) {
   const cur = S.state.head.branch, isHead = c.sha === S.state.head.sha, s7 = c.sha.slice(0, 7);
   const locals = (S.refs.get(c.sha) || []).filter(r => r.type === 'local' && !r.current);
@@ -2776,32 +3612,160 @@ function toggleActivity() {
   if (!el.hidden) refreshActivity();
 }
 
-async function settingsDialog() {
-  let idt = {};
-  try { idt = await get('identity', S.repo ? { repo: S.repo } : {}); } catch (e) { toastError(e); }
-  const v = await promptDialog({ title: 'Configurações', width: 500, okText: 'Salvar', fields: [
-    { name: 'name', label: 'Seu nome (user.name)', value: idt.name, placeholder: 'Nome Sobrenome' },
-    { name: 'email', label: 'Seu e-mail (user.email)', value: idt.email, placeholder: 'voce@exemplo.com' },
-    S.repo ? { name: 'scope', label: 'Salvar nome/e-mail', type: 'select', value: idt.localName || idt.localEmail ? 'local' : 'global',
-      options: [{ value: 'global', label: 'Para todos os repositórios (~/.gitconfig)' }, { value: 'local', label: 'Só para este repositório' }] } : null,
-    { name: 'order', label: 'Ordem do grafo', type: 'select', value: settings.order,
-      options: [{ value: 'date', label: 'Por data (padrão)' }, { value: 'topo', label: 'Topológica (agrupa os commits de cada branch)' }] },
-    { name: 'limit', label: 'Commits carregados por vez', type: 'select', value: String(settings.limit), options: ['300', '1000', '2000', '5000', '20000'] },
-    { name: 'pullMode', label: 'Botão Pull faz', type: 'select', value: settings.pullMode,
-      options: [{ value: 'ff', label: 'Fast-forward se possível, senão merge' }, { value: 'ffonly', label: 'Somente fast-forward' }, { value: 'rebase', label: 'Rebase' }] },
-    { name: 'theme', label: 'Tema', type: 'select', value: settings.theme,
-      options: [{ value: 'dark', label: 'Escuro' }, { value: 'light', label: 'Claro' }, { value: 'system', label: 'Igual ao sistema' }] }].filter(Boolean) });
-  if (!v) return;
-  if ((v.name && v.name !== idt.name) || (v.email && v.email !== idt.email)) {
-    try { await post('identity', { repo: S.repo, name: v.name, email: v.email, scope: v.scope || 'global' }); toast('Identidade salva.', 'ok'); } catch (e) { toastError(e); }
-  }
-  const reload = settings.order !== v.order || settings.limit !== +v.limit;
-  Object.assign(settings, { order: v.order, limit: +v.limit, pullMode: v.pullMode, theme: v.theme });
-  saveSettings();
-  applyTheme();
-  if (reload && S.repo) { S.limit = settings.limit; refresh({ log: true }); }
+// ---------------------------------------------------------------- Preferências (igual ao GitKraken)
+//  Sistema (todos os perfis): Geral, Aparência.  Perfil: Perfis, Contas.  Repositório: identidade e conta.
+
+const THEME_CHOICES = [
+  { value: 'sober', label: 'Escuro sóbrio', desc: 'Tons escuros e cores sólidas (padrão)' },
+  { value: 'vivid', label: 'Escuro vibrante', desc: 'O visual original, com cores mais vivas' },
+  { value: 'light', label: 'Claro', desc: 'Fundo claro' },
+  { value: 'system', label: 'Igual ao sistema', desc: 'Sóbrio ou claro, conforme o macOS' },
+];
+
+function prefsOpen() { return !$('#prefs').hidden; }
+function closePrefs() {
+  $('#prefs').hidden = true; $('#prefs').innerHTML = '';
+  if (S.repo) { $('#workspace').hidden = false; $('#toolbar').hidden = false; renderProfileHint(); }
+  else $('#welcome').hidden = false;
 }
 
+async function openPrefs(section = 'general') {
+  const el = $('#prefs');
+  if (!S.profiles) await loadProfiles();
+  $('#workspace').hidden = true; $('#welcome').hidden = true; $('#toolbar').hidden = true; $('#profile-hint').hidden = true;
+  el.hidden = false; el.innerHTML = '';
+  const nav = h('nav', { class: 'pf-nav' });
+  const body = h('div', { class: 'pf-body' });
+  const go = s => { section = s; paintNav(); paint(); };
+  const item = (s, ic, label) => h('button', { class: 'pf-nav-item' + (section === s ? ' on' : ''), onclick: () => go(s), html: icon(ic, 16) + `<span>${esc(label)}</span>` });
+  const profSel = h('select', { class: 'pf-cur' }, (S.profiles?.profiles || []).map(p => h('option', { value: p.id }, p.name)));
+  profSel.value = S.profiles?.active;
+  profSel.onchange = () => switchProfile(profSel.value);
+  function paintNav() {
+    nav.innerHTML = '';
+    nav.append(
+      h('button', { class: 'pf-exit', onclick: closePrefs, html: icon('arrow-right', 15, 'flip') + '<span>Sair das preferências</span>' }),
+      h('div', { class: 'pf-nav-h' }, 'Perfil atual'),
+      h('div', { class: 'pf-cur-wrap' }, h('span', { class: 'pf-dot', style: { background: S.profile?.color } }, (S.profile?.name || '?')[0].toUpperCase()), profSel),
+      h('div', { class: 'pf-nav-h' }, 'Preferências'),
+      item('general', 'settings', 'Geral'),
+      item('appearance', 'eye', 'Aparência'),
+      item('profiles', 'user', 'Perfis'),
+      item('accounts', 'lock', 'Contas (GitHub, GitLab)'));
+    if (S.repo && S.state) nav.append(h('div', { class: 'pf-nav-h' }, 'Preferências do repositório'),
+      item('repo', 'repo', `Repo: ${S.state.name}`));
+  }
+  const saved = h('span', { class: 'pf-saved' });
+  const flash = () => { saved.textContent = 'Salvo'; saved.classList.add('on'); clearTimeout(flash.t); flash.t = setTimeout(() => saved.classList.remove('on'), 1400); };
+  const setApp = async (patch, after) => { Object.assign(settings, patch); await saveSettings(); flash(); after?.(); };
+  const row = (label, control, hint) => h('div', { class: 'pf-row-f' }, h('label', { class: 'pf-label' }, label),
+    h('div', { class: 'pf-ctl' }, control, hint ? h('div', { class: 'pf-hint', html: hint }) : null));
+  const select = (key, options, after) => {
+    const s = h('select', null, options.map(o => h('option', { value: String(o.value ?? o) }, o.label ?? String(o))));
+    s.value = String(settings[key]);
+    s.onchange = () => setApp({ [key]: typeof settings[key] === 'number' ? +s.value : s.value }, after);
+    return s;
+  };
+  function paint() {
+    body.innerHTML = '';
+    const title = (t, scope) => h('div', { class: 'pf-title' }, h('h1', null, t), scope ? h('span', { class: 'pf-scope' }, scope) : null, saved);
+    if (section === 'general') {
+      const af = h('input', { type: 'number', min: 0, max: 60, value: settings.autoFetch });
+      af.onchange = () => { const v = Math.max(0, Math.min(60, Math.round(+af.value || 0))); af.value = v; setApp({ autoFetch: v }, restartAutoFetch); };
+      const db = h('input', { type: 'text', value: settings.defaultBranch, spellcheck: 'false' });
+      db.onchange = () => { const v = db.value.trim(); if (!v) { db.value = settings.defaultBranch; return; } setApp({ defaultBranch: v }); };
+      body.append(title('Geral', 'Vale para todos os perfis'),
+        row('Auto-fetch', af, 'Em minutos, de 0 a 60 (0 desliga). Busca todos os remotos do repositório aberto em segundo plano.'),
+        row('Pull padrão', select('pullMode', [{ value: 'ff', label: 'Fast-forward se possível, senão merge' }, { value: 'ffonly', label: 'Somente fast-forward' }, { value: 'rebase', label: 'Rebase' }])),
+        row('Ordem do grafo', select('order', [{ value: 'date', label: 'Por data' }, { value: 'topo', label: 'Topológica (agrupa os commits de cada branch)' }], reloadLog)),
+        row('Commits no grafo', select('limit', [300, 1000, 2000, 5000, 20000], reloadLog), 'Quantos commits carregar por vez. Valores altos deixam repositórios grandes mais lentos.'),
+        row('Nome do branch padrão', db, 'Usado ao criar repositórios novos (git init).'));
+    } else if (section === 'appearance') {
+      const cards = h('div', { class: 'th-cards' }, THEME_CHOICES.map(t => {
+        const th = t.value === 'system' ? 'sober' : t.value, lanes = LANE_PALETTES[th];
+        return h('button', { class: 'th-card' + (settings.theme === t.value ? ' on' : ''), dataset: { th }, onclick: () => setApp({ theme: t.value }, () => { applyTheme(); paint(); }) },
+          h('div', { class: 'th-prev', dataset: { th } },
+            ...[0, 1, 2, 3].map(i => h('div', { class: 'th-line' }, h('span', { class: 'th-pill', style: { background: lanes[i] } }), h('span', { class: 'th-dot', style: { background: lanes[i] } }), h('span', { class: 'th-txt' })))),
+          h('div', { class: 'th-name' }, t.label), h('div', { class: 'th-desc' }, t.desc));
+      }));
+      const sx = h('input', { type: 'checkbox' }); sx.checked = settings.syntax !== false;
+      sx.onchange = () => { settings.syntax = sx.checked; saveSettings(); flash(); if (S.diff) loadDiff(true); };
+      body.append(title('Aparência', 'Vale para todos os perfis'), h('div', { class: 'pf-sub' }, 'Tema'), cards,
+        h('div', { class: 'pf-sub', style: { marginTop: '22px' } }, 'Diff'),
+        h('label', { class: 'check' }, sx, ' Destaque de sintaxe no diff e no editor de conflitos (TypeScript, Python, Kotlin, Swift, YAML…)'));
+    } else if (section === 'profiles') {
+      const list = h('div', { class: 'pf-list' });
+      const d = S.profiles;
+      for (const p of d.profiles) {
+        const active = p.id === d.active;
+        const accs = p.accounts.map(id => d.accounts.find(a => a.id === id)).filter(Boolean);
+        list.append(h('div', { class: 'pf-row' + (active ? ' active' : '') },
+          h('span', { class: 'pf-dot', style: { background: p.color } }, p.name[0].toUpperCase()),
+          h('div', { class: 'acc-info' },
+            h('div', { class: 'acc-name' }, p.name, active ? h('span', { class: 'acc-prov' }, 'atual') : null),
+            h('div', { class: 'acc-sub' }, `${p.commitEmail ? `commits como ${p.commitName || ''} <${p.commitEmail}>` : 'commits com o nome/e-mail do git'} · ` +
+              (accs.length ? accs.map(a => '@' + a.username).join(', ') : 'nenhuma conta'))),
+          active ? null : h('button', { class: 'btn sm', onclick: () => switchProfile(p.id) }, 'Usar'),
+          h('button', { class: 'btn sm ghost', onclick: async () => { if (await profileDialog(p)) { await loadProfiles(); paintNav(); paint(); } } }, 'Editar'),
+          active ? null : h('button', { class: 'btn sm danger-ghost', onclick: async () => { if (await deleteProfile(p)) { await loadProfiles(); paintNav(); paint(); } } }, 'Excluir')));
+      }
+      body.append(title('Perfis', 'Cada perfil tem as suas contas, o seu autor de commits, abas e recentes'), list,
+        h('div', { class: 'pf-actions' }, h('button', { class: 'btn primary', onclick: async () => { await profileDialog(null); await loadProfiles(); paintNav(); paint(); } }, 'Novo perfil')));
+    } else if (section === 'accounts') {
+      const list = h('div', { class: 'acc-list' });
+      body.append(title('Contas', `Do perfil ${S.profile?.name || ''}`), list,
+        h('div', { class: 'pf-actions' }, h('button', { class: 'btn primary', onclick: async () => { if (await addAccountDialog()) { await loadProfiles(); paint(); } } }, 'Adicionar conta'),
+          h('button', { class: 'btn', onclick: async () => { await accountsDialog(); await loadProfiles(); paint(); } }, 'Gerenciar…')));
+      loadAccounts().then(accs => {
+        if (!accs?.length) list.append(h('div', { class: 'acc-empty' }, 'Nenhuma conta neste perfil.'));
+        for (const a of accs || []) list.append(h('div', { class: 'acc-row' }, avatarEl(a),
+          h('div', { class: 'acc-info' }, h('div', { class: 'acc-name' }, a.name || a.username, h('span', { class: 'acc-prov' }, accLabel(a))),
+            h('div', { class: 'acc-sub' }, `@${a.username} · commits como ${a.commitName || '—'} <${a.commitEmail || 'sem e-mail'}>`))));
+      });
+    } else if (section === 'repo') {
+      const st = S.state, idt = st.identity || {};
+      const nm = h('input', { type: 'text', placeholder: 'Nome Sobrenome' }), em = h('input', { type: 'text', placeholder: 'voce@exemplo.com', spellcheck: 'false' });
+      const src = { repo: 'definido só neste repositório', profile: `do perfil ${S.profile?.name || ''}`, global: 'do ~/.gitconfig', '': 'nenhum' }[idt.source || ''];
+      get('identity', { repo: S.repo }).then(r => { nm.value = r.localName || ''; em.value = r.localEmail || ''; }).catch(() => {});
+      const saveId = async () => {
+        if (em.value.trim() && !/^[^@\s<>]+@[^@\s<>]+$/.test(em.value.trim())) return toast('E-mail inválido.', 'warn');
+        try { await post('identity', { repo: S.repo, name: nm.value.trim(), email: em.value.trim(), scope: 'local' }); flash(); await refresh(); paint(); } catch (e) { toastError(e); }
+      };
+      const clearId = async () => { try { await post('identity', { repo: S.repo, scope: 'local', clear: true }); flash(); await refresh(); paint(); } catch (e) { toastError(e); } };
+      const accs = S.accounts || [];
+      const accSel = h('select', null, h('option', { value: '' }, 'Automática (pelo servidor do remoto)'), accs.map(a => h('option', { value: a.id }, `${accLabel(a)} — @${a.username}`)));
+      accSel.value = st.account?.bound ? st.account.id : '';
+      accSel.onchange = async () => { try { await rpost('account-bind', { id: accSel.value }); flash(); await refresh(); } catch (e) { toastError(e); } };
+      body.append(title(`Repo: ${st.name}`, 'Só este repositório (.git/config)'),
+        row('Autor dos commits', h('div', { class: 'pf-id' }, h('b', null, `${idt.name || '—'} <${idt.email || 'sem e-mail'}>`), h('span', { class: 'muted' }, ` · ${src}`))),
+        row('Nome só aqui', nm), row('E-mail só aqui', em,
+          'Deixe vazio para usar o do perfil. Vale só para este repositório e tem prioridade sobre o perfil e o ~/.gitconfig.'),
+        h('div', { class: 'pf-actions' }, h('button', { class: 'btn primary', onclick: saveId }, 'Salvar'), h('button', { class: 'btn', onclick: clearId }, 'Usar o do perfil')),
+        row('Conta usada', accSel, 'Conta do perfil usada no push/pull deste repositório.'));
+    }
+  }
+  el.append(nav, body);
+  paintNav(); paint();
+}
+function reloadLog() { if (S.repo) { S.limit = settings.limit; refresh({ log: true }); } }
+
+// ---------------------------------------------------------------- auto-fetch
+let autoFetchTimer = 0, lastAutoFetch = 0, autoFetchWarned = new Set();
+function restartAutoFetch() {
+  clearInterval(autoFetchTimer); autoFetchTimer = 0;
+  if (!(settings.autoFetch > 0)) return;
+  lastAutoFetch = Date.now();
+  autoFetchTimer = setInterval(async () => {
+    if (!S.repo || !S.state || document.hidden || busyN || refreshing || modals.length || !S.state.remotes.length) return;
+    if (Date.now() - lastAutoFetch < settings.autoFetch * 60000) return;
+    lastAutoFetch = Date.now();
+    const repo = S.repo;
+    try { await rpost('fetch', {}); if (repo === S.repo) { await refresh(); loadPrs(); } }
+    catch (e) { if (!autoFetchWarned.has(repo)) { autoFetchWarned.add(repo); toast(`Auto-fetch falhou: ${e.message}`, 'warn'); } }
+  }, 15000);
+}
+
+async function settingsDialog() { return openPrefs('general'); }
 function initSplitters() {
   const sizes = store.get('sizes', {});
   for (const id of ['sidebar', 'detail']) if (sizes[id]) $('#' + id).style.width = sizes[id] + 'px';
@@ -2825,12 +3789,16 @@ function initKeys() {
   document.addEventListener('keydown', e => {
     const inField = e.target.matches?.('input, textarea, select, [contenteditable]');
     const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key === ',') { e.preventDefault(); return prefsOpen() ? closePrefs() : openPrefs(); }
+    if (mod && e.key.toLowerCase() === 'p' && !modals.length) { e.preventDefault(); return openPalette(e.shiftKey ? 'cmd' : 'go'); }
     if (e.key === 'Escape') {
       if ($('#menu-layer').children.length) return closeMenu();
       if (modals.length) return modals[modals.length - 1].close(null);
+      if (prefsOpen() && !inField) return closePrefs();
       if (e.target.id === 'search' && e.target.value) { e.target.value = ''; runSearch(''); return; }
       if (inField) return e.target.blur();
       if (S.diff) return closeDiff();
+      if (S.multi.size) return selectCommit(S.anchor || S.selected, false);
       return;
     }
     if (modals.length) return;
@@ -2905,7 +3873,10 @@ function initToolbar() {
   $('#tb-folder').onclick = () => rpost('reveal').catch(toastError);
   $('#tb-activity').onclick = toggleActivity;
   $('#act-close').onclick = toggleActivity;
-  $('#tb-settings').onclick = settingsDialog;
+  $('#tb-settings').onclick = () => openPrefs();
+  $('#cols-btn').onclick = e => { const r = e.currentTarget.getBoundingClientRect(); columnsMenu(r.right - 220, r.bottom + 4); };
+  $('#graph-header').addEventListener('contextmenu', e => { e.preventDefault(); columnsMenu(e.clientX, e.clientY); });
+  $('#tab-prefs').onclick = () => (prefsOpen() ? closePrefs() : openPrefs());
   $('#tb-accounts').onclick = accountsDialog;
   $('#tb-account').onclick = accountMenu;
   $('#opbanner').addEventListener('click', e => { const bt = e.target.closest('[data-op]'); if (bt) opAction(bt.dataset.op); });
@@ -2926,13 +3897,25 @@ async function init() {
     if (!S.repo || !S.state || document.hidden || busyN || refreshing || modals.length) return;
     try { const fp = await rget('fingerprint'); if (fp.statusSig !== S.state.statusSig || fp.refsSig !== S.state.refsSig) refresh(); } catch {}
   }, 2500);
-  window.addEventListener('focus', () => { if (S.state && !busyN) refresh(); });
-  setInterval(() => get('ping').catch(() => {}), 20000);
+  window.addEventListener('focus', () => { if (S.state && !busyN) { refresh(); loadPrs(); } });
+  const checkProfile = () => get('ping').then(r => { if (r.profile && r.profile !== PROFILE) location.replace('/'); }).catch(() => {});
+  setInterval(checkProfile, 20000);
+  window.addEventListener('focus', checkProfile);
+  $('#profile-btn').onclick = profileMenu;
+  setInterval(() => { if (S.repo && S.state && !document.hidden) loadPrs(); }, 60000);
 
   const m = /#open=(.+)$/.exec(location.hash);
   if (m) history.replaceState(null, '', '/');
   const active = store.get('active', null);
   loadAccounts();
+  loadProfiles();
+  restartAutoFetch();
+  get('app-settings').then(r => {
+    if (!r.fresh) return;
+    const old = store.get('settings', {}), patch = {};
+    for (const k of ['order', 'limit', 'pullMode']) if (old[k] != null && old[k] !== r.settings[k]) patch[k] = old[k];
+    return post('app-settings', { settings: patch }).then(x => { Object.assign(settings, x.settings); appSaved = { ...x.settings }; });
+  }).catch(() => {});
   if (m) await openRepo(decodeURIComponent(m[1]));
   else if (active && S.tabs.some(t => t.path === active)) await activateTab(active);
   else if (S.tabs.length) await activateTab(S.tabs[0].path);

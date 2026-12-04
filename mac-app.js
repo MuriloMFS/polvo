@@ -13,6 +13,7 @@
 
 ObjC.import('Cocoa');
 ObjC.import('WebKit');
+ObjC.import('stdlib');
 
 const POLVO_DIR_BUILD = '__POLVO_DIR__';
 const app = $.NSApplication.sharedApplication;
@@ -109,6 +110,15 @@ function startServer() {
     return false;
   }
   return true;
+}
+
+// Encerra o app de vez. Se o macOS não fechar em 1,5s (ex.: janela em tela cheia), sai à força:
+// nunca fica um processo sem janela (a "tela preta") para trás.
+function quitApp() {
+  quitting = true;
+  stopServer();
+  target.performSelectorWithObjectAfterDelay('forceQuit:', null, 1.5);
+  app.terminate(null);
 }
 
 function stopServer() {
@@ -272,7 +282,7 @@ ObjC.registerSubclass({
   methods: {
     'openWindow:': { types: ['void', ['id']], implementation: () => showWindow() },
     'openRecent:': { types: ['void', ['id']], implementation: s => openRepo(ObjC.unwrap(s.representedObject)) },
-    'quit:': { types: ['void', ['id']], implementation: () => app.terminate(null) },
+    'quit:': { types: ['void', ['id']], implementation: () => quitApp() },
     'tick:': { types: ['void', ['id']], implementation: () => tick() },
     'reloadPage:': { types: ['void', ['id']], implementation: () => web && web.reload },
     'zoomIn:': { types: ['void', ['id']], implementation: () => { web.pageZoom = Math.min(2, web.pageZoom + 0.1); } },
@@ -283,7 +293,8 @@ ObjC.registerSubclass({
     } },
     // Fechar a janela encerra o Polvo (como o GitKraken). Só esconder deixava uma tela preta
     // quando a janela estava em tela cheia, e o app ficava rodando sem janela.
-    'windowShouldClose:': { types: ['bool', ['id']], implementation: () => { quitting = true; app.terminate(null); return true; } },
+    'windowShouldClose:': { types: ['bool', ['id']], implementation: () => { quitApp(); return true; } },
+    'forceQuit:': { types: ['void', ['id']], implementation: () => { stopServer(); $.exit(0); } },
     'appActive:': { types: ['void', ['id']], implementation: () => { if (win && !win.isVisible && !SELFTEST) showWindow(); } },
     'willTerminate:': { types: ['void', ['id']], implementation: () => stopServer() },
   },

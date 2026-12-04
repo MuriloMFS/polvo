@@ -45,12 +45,15 @@ O Polvo é um cliente Git com interface gráfica, no estilo do GitKraken, que ro
 | **Rebase interativo** | Reordenar (arrastando), editar mensagens (reword), juntar (squash/fixup) e excluir (drop) commits; atalhos no menu do commit para cada um |
 | **Staging** | Por arquivo, por **hunk** ou por **linha** (clique nas linhas; Shift+clique seleciona um intervalo); descartar arquivo, hunk ou linhas |
 | **Commit** | Resumo e descrição, contador de 72 caracteres, emendar o último commit (amend), rascunho salvo automaticamente |
-| **Diff** | Unificado ou lado a lado, destaque da parte alterada de cada linha, contexto ajustável ou arquivo inteiro, prévia de imagens antes/depois |
-| **Conflitos** | Aviso de merge/rebase/cherry-pick em andamento, resolução por bloco (HEAD / incoming / ambos) ou do arquivo inteiro, Continuar / Pular / Abortar |
+| **Diff** | Unificado ou lado a lado, **destaque de sintaxe** (TypeScript, Python, Kotlin, Swift, YAML…), destaque da parte alterada de cada linha, contexto ajustável ou arquivo inteiro, prévia de imagens antes/depois |
+| **Conflitos** | Editor de 3 painéis como o do GitKraken: **A (HEAD)** e **B (incoming)** lado a lado com uma caixa por conflito, e o **resultado** embaixo, colorido e editável à mão; aviso de merge/rebase/cherry-pick em andamento, Continuar / Pular / Abortar |
 | **Remotos** | Fetch, pull (fast-forward, só fast-forward ou rebase), push, publicar branch, force push com `--force-with-lease`, adicionar/editar/remover remotos |
+| **Vários commits** | `Ctrl/⌘+clique` e `Shift+clique` no grafo selecionam vários commits: juntar em um (squash), cherry-pick ou revert de todos de uma vez, copiar os SHAs e ver a diferença entre dois commits |
+| **Pull requests** | Lista de PRs/MRs abertos (GitHub e GitLab) com status do CI, criar PR/MR, checkout do branch de um PR (inclusive de fork) |
 | **Histórico** | Cherry-pick, revert, reset soft/mixed/hard, tags (criar, enviar, excluir), histórico de um arquivo, **blame** (quem alterou cada linha), busca por mensagem, autor, SHA ou branch |
 | **Stash** | Guardar (inclusive arquivos novos), aplicar, pop, excluir e ver o conteúdo |
-| **Geral** | Abas com vários repositórios, clonar, `git init`, abrir terminal ou pasta, adicionar arquivos ao `.gitignore` pelo menu, log com todos os comandos git executados, atualização automática quando algo muda no disco, tema escuro, claro ou igual ao sistema, ícone na barra de menus (macOS) |
+| **Paleta de comandos** | `Ctrl/⌘+P` para ir a qualquer branch, commit, arquivo, tag, PR ou aba (busca aproximada); `Ctrl/⌘+Shift+P` (ou `>`) para rodar qualquer ação |
+| **Geral** | Abas com vários repositórios, colunas do grafo que dá para esconder (engrenagem no cabeçalho), clonar, `git init`, abrir terminal ou pasta, adicionar arquivos ao `.gitignore` pelo menu, log com todos os comandos git executados, atualização automática quando algo muda no disco, tema escuro, claro ou igual ao sistema, ícone na barra de menus (macOS) |
 
 ## Instalação
 
@@ -70,6 +73,36 @@ Precisa de `git` e `python3`, que já vêm na maioria das distribuições (inclu
 ```
 
 O instalador cria o comando `polvo` em `~/.local/bin` e o atalho **Polvo** no menu de aplicativos. Não precisa de `sudo`.
+
+Para ter a **janela própria** (como no macOS: ícone do Polvo na barra de tarefas, fechar a janela encerra o Polvo), instale o GTK com WebKitGTK para Python e rode o `./install.sh` de novo. Para guardar os tokens das contas no **chaveiro do sistema** (GNOME Keyring, KWallet), instale também o `secret-tool`:
+
+| Distribuição | Janela própria | Chaveiro |
+|---|---|---|
+| Debian, Ubuntu, Mint, Kali | `sudo apt install python3-gi gir1.2-webkit2-4.1` | `sudo apt install libsecret-tools` |
+| Fedora | `sudo dnf install python3-gobject webkit2gtk4.1` | `sudo dnf install libsecret` |
+| Arch, Manjaro | `sudo pacman -S python-gobject webkit2gtk-4.1` | `sudo pacman -S libsecret` |
+
+#### NixOS
+
+No NixOS, use o pacote Nix (flake): ele já traz o Python com PyGObject, GTK + WebKitGTK (janela própria), git, `secret-tool` (chaveiro) e o atalho no menu.
+
+```bash
+nix run path:.                       # testar sem instalar (abre a janela)
+nix profile install path:.           # instalar para o seu usuário (comandos polvo e polvo-app)
+```
+
+Ou na configuração do sistema (flake), apontando para a pasta ou para o repositório do Polvo:
+
+```nix
+# flake.nix do sistema
+inputs.polvo.url = "github:MuriloMFS/polvo";
+# configuration.nix
+environment.systemPackages = [ inputs.polvo.packages.${pkgs.system}.default ];
+```
+
+Sem flakes: `nix-env -f . -i`. Para o chaveiro, o GNOME Keyring (ou KWallet) precisa estar ativo, o que já acontece no GNOME e no KDE (`services.gnome.gnome-keyring.enable = true;` em outros ambientes).
+
+Sem o WebKitGTK, o Polvo abre numa janela do Chrome/Chromium (ou no navegador padrão). Sem o `secret-tool`, os tokens ficam num arquivo com permissão 600; quando o chaveiro passa a existir, o Polvo move os tokens para ele sozinho.
 
 ### Windows 10/11
 
@@ -138,6 +171,9 @@ No macOS, use `⌘` no lugar de `Ctrl`.
 
 | Tecla | Ação |
 |---|---|
+| `Ctrl+P` | Paleta: ir para branch, commit, arquivo, tag, PR ou aba |
+| `Ctrl+Shift+P` | Paleta de ações (pull, push, stash, tema, perfil…) |
+| `Ctrl+,` | Preferências |
 | `Ctrl+O` | Abrir repositório |
 | `Ctrl+F` | Buscar commits (`Enter` / `Shift+Enter` navegam entre os resultados) |
 | `Ctrl+B` | Trocar de branch ou criar um novo |
@@ -154,15 +190,33 @@ O Polvo não tem um terminal para digitar senhas. Por isso, em vez de ficar trav
 
 ### Contas do GitHub e GitLab (recomendado)
 
-Clique no ícone de pessoa na barra superior (ou em **Contas** na tela inicial) e conecte quantas contas quiser: GitHub, GitLab.com, o GitLab da sua empresa (qualquer endereço) e GitHub Enterprise. Cada conta usa um **token de acesso pessoal**; o próprio diálogo abre a página de criação do token já com as permissões certas (`repo`, `read:user` e `user:email` no GitHub; `read_api` e `write_repository` no GitLab).
+Clique no ícone de pessoa na barra superior (ou em **Contas** na tela inicial) e conecte quantas contas quiser: GitHub, GitLab.com, o GitLab da sua empresa (qualquer endereço) e GitHub Enterprise. Cada conta usa um **token de acesso pessoal**; o próprio diálogo abre a página de criação do token já com as permissões certas (`repo`, `read:user` e `user:email` no GitHub; `api` e `write_repository` no GitLab). No GitLab, um token só com `read_api` funciona para push, pull e para listar merge requests, mas não para criá-los.
 
 - **Conta certa em cada repositório:** em push, pull, fetch e clone, o Polvo escolhe a conta pelo servidor do remoto. Se houver duas contas no mesmo servidor, escolha qual usar no seletor de conta da barra (fica salvo em `polvo.account`, no `.git/config` do repositório).
 - **Autor certo nos commits:** cada conta tem nome e e-mail de commit. Ao clonar pela conta, eles são aplicados no repositório; e, antes de commitar, o Polvo avisa se o e-mail do autor não bate com o da conta.
 - **Clonar da lista:** o diálogo de clone mostra os repositórios das suas contas, com busca.
 - **SSH → HTTPS:** o token só vale para remotos HTTPS. Se o remoto usar SSH e a sua chave não estiver cadastrada no servidor, o Polvo oferece trocar o remoto para HTTPS com um clique.
-- **Pull request / merge request:** depois do push de um branch novo, aparece o botão para abrir o PR/MR no navegador; também há o item “Criar pull request/merge request” no menu do branch.
+- **Pull requests / merge requests dentro do Polvo:** a barra lateral lista os PRs/MRs abertos do repositório, com o status do CI (passou, falhou, rodando) e a marca de rascunho. Clique para ver o último commit no grafo; duplo clique faz checkout do branch (PRs vindos de fork viram um branch local `pr/N`). Para criar, use o **+** da seção, o menu do branch ou o botão que aparece depois do push: o Polvo envia o branch se ainda não estiver no remoto e sugere o destino (o branch principal) e o título (o último commit). Branches com PR aberto ganham um ícone no grafo e na barra lateral. Revisar, comentar e fazer o merge continuam no navegador.
 
-O token fica no **Keychain do macOS** (fora do macOS, num arquivo com permissão 600 na pasta de configuração). Ele nunca vai para a linha de comando, para o log de atividade ou para a interface: em cada comando de rede, o git recebe um *credential helper* temporário que lê o token do Keychain na hora. Sua configuração global do git não é alterada.
+O token fica no **Keychain do macOS** ou, no Linux, no **chaveiro do sistema** (Secret Service: GNOME Keyring, KWallet, via `secret-tool`). Sem chaveiro, fica num arquivo com permissão 600 na pasta de configuração. Ele nunca vai para a linha de comando, para o log de atividade ou para a interface: em cada comando de rede, o git recebe um *credential helper* temporário que lê o token do Keychain na hora. Sua configuração global do git não é alterada.
+
+### Perfis (trabalho, pessoal…)
+
+Clique no nome do perfil ao lado do logo do Polvo para trocar, criar ou editar perfis. Cada perfil tem:
+
+- **as suas contas:** só as contas marcadas no perfil são usadas em push, pull, fetch e clone. As contas ficam num cadastro único (o token é guardado uma vez só), então a mesma conta pode estar em mais de um perfil;
+- **o seu nome e e-mail de commit:** usados nos commits feitos pelo Polvo quando o repositório não define o seu (`user.email` local). Em amend, rebase e cherry-pick o autor original é mantido; o perfil só aparece como committer. O `~/.gitconfig` não muda;
+- **as suas abas, repositórios recentes, preferências e rascunhos.**
+
+Se você abre um repositório cujo servidor só tem conta em outro perfil, o Polvo mostra um aviso com o botão para trocar. Na primeira vez, tudo o que já existia vai para o perfil **Padrão**.
+
+### Preferências
+
+A engrenagem no canto superior direito (ou `Ctrl/⌘+,`) abre as **Preferências**, como no GitKraken. Elas são separadas em três níveis:
+
+- **Sistema** (valem para todos os perfis, em `settings.json`): **Geral** (auto-fetch, pull padrão, ordem do grafo, quantos commits carregar, nome do branch padrão) e **Aparência** (tema: *Escuro sóbrio*, o padrão, com cores sólidas e escuras; *Escuro vibrante*, o visual original; *Claro*; ou *Igual ao sistema*).
+- **Perfil**: perfis e contas.
+- **Repositório**: nome e e-mail só daquele repositório e a conta usada nele.
 
 ### Sem contas
 
@@ -214,17 +268,23 @@ polvo/
 ├── polvo.cmd             # comando `polvo` no Windows
 ├── mac-app.js            # Polvo.app nativo do macOS (janela WebKit, Dock, menus), compilado pelo install.sh
 ├── tray-mac.js           # ícone na barra de menus quando o Polvo roda sem o app (JavaScript for Automation)
+├── linux-app.py          # janela nativa no Linux (GTK + WebKitGTK), com ícone na barra de tarefas
 ├── web/
 │   ├── index.html
 │   ├── app.js            # grafo, staging, diff, conflitos, menus…
 │   ├── style.css         # temas escuro e claro
+│   ├── icons.js          # ícones do Lucide (ISC), gerado por tools/build_icons.py
+│   ├── vendor/           # highlight.js (BSD-3), baixado por tools/build_vendor.py
 │   └── icon.svg · icon.png · polvo.ico
+├── tools/
+│   ├── build_icons.py    # baixa do Lucide só os ícones usados e gera web/icons.js
+│   └── build_vendor.py   # baixa o highlight.js para web/vendor
 ├── tests/
 │   └── smoke_api.py      # teste de ponta a ponta da API em repositórios descartáveis
 └── docs/screenshots/
 ```
 
-As configurações ficam em `~/.config/polvo/` (Linux), `%APPDATA%\Polvo` (Windows) ou `~/Library/Application Support/Polvo` (macOS): a lista de repositórios recentes, as contas conectadas (`accounts.json`, sem os tokens) e o perfil da janela do navegador. As preferências da interface (larguras dos painéis, abas abertas, rascunhos de commit) ficam no armazenamento local da janela.
+As configurações ficam em `~/.config/polvo/` (Linux), `%APPDATA%\Polvo` (Windows) ou `~/Library/Application Support/Polvo` (macOS): os perfis (`profiles.json`; os recentes de cada um em `profiles/<id>/`), as contas conectadas (`accounts.json`, sem os tokens) e o perfil da janela do navegador. As preferências da interface (larguras dos painéis, abas abertas, rascunhos de commit) ficam no armazenamento local da janela.
 
 ## Limitações e próximos passos
 
@@ -241,7 +301,11 @@ Ainda não existe (ideias para contribuir):
 - [x] Adicionar ao `.gitignore` pelo menu
 - [x] Ícone na barra de menus (macOS)
 - [x] Várias contas de GitHub e GitLab (inclusive servidores próprios), clone pela lista e identidade de commit por conta
-- [ ] Criar e revisar pull requests / merge requests dentro do Polvo (hoje abre no navegador), status de CI e issues
+- [x] Seleção de vários commits (squash, cherry-pick, revert, diferença entre dois)
+- [x] Listar e criar pull requests / merge requests, status de CI e checkout do branch do PR
+- [x] Perfis (contas, autor dos commits, abas e preferências por perfil)
+- [ ] Revisar e comentar pull requests dentro do Polvo; issues
+- [ ] Chave SSH e assinatura de commits por perfil
 - [ ] Login com um clique (OAuth) em vez de token pessoal
 - [ ] Gerenciamento de submódulos
 - [ ] Worktrees e Git LFS

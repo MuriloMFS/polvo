@@ -6,6 +6,7 @@ import argparse
 import base64
 import hashlib
 import hmac
+import html
 import itertools
 import json
 import os
@@ -46,6 +47,8 @@ def _conf_dir():
 CONF_DIR = _conf_dir()
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 NETWORK_CMDS = {'fetch', 'pull', 'push', 'clone', 'ls-remote'}
+# Comandos que criam commits: recebem o nome/e-mail do perfil (se o repositório não tiver o seu).
+COMMIT_CMDS = {'commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'stash', 'pull', 'am'}
 RECENT_FILE = os.path.join(CONF_DIR, 'recent.json')
 DEFAULT_PORT = 7878
 TOKEN = secrets.token_urlsafe(32)
@@ -61,6 +64,8 @@ STATIC = {
     '/index.html': ('index.html', 'text/html; charset=utf-8'),
     '/style.css': ('style.css', 'text/css; charset=utf-8'),
     '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
+    '/icons.js': ('icons.js', 'text/javascript; charset=utf-8'),
+    '/vendor/highlight.min.js': ('vendor/highlight.min.js', 'text/javascript; charset=utf-8'),
     '/icon.svg': ('icon.svg', 'image/svg+xml'),
 }
 
@@ -157,6 +162,8 @@ def run_git(repo, args, *, stdin=None, check=True, timeout=90, record=False, raw
     if isinstance(stdin, str):
         stdin = stdin.encode('utf-8')
     env = _env(not record, literal)
+    if args and args[0] in COMMIT_CMDS:
+        env.update(profile_identity_env(repo))
     if env_extra:
         env.update(env_extra)
     if args and args[0] in NETWORK_CMDS:
@@ -587,7 +594,8 @@ def parse_stashes(out):
     return res
 
 
-LOG_FMT = '%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1e'
+LOG_FMT = '%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b%x1e'
+PREVIEW_MAX = 160
 
 
 def parse_log(out):
@@ -599,8 +607,10 @@ def parse_log(out):
         f = rec.split('\x1f')
         if len(f) < 6:
             continue
+        body = ' | '.join(l.strip() for l in (f[6] if len(f) > 6 else '').splitlines() if l.strip())
         res.append({'sha': f[0], 'parents': f[1].split(), 'author': f[2], 'email': f[3],
-                    'time': int(f[4] or 0), 'subject': '\x1f'.join(f[5:])})
+                    'time': int(f[4] or 0), 'subject': f[5],
+                    'preview': body[:PREVIEW_MAX] + ('…' if len(body) > PREVIEW_MAX else '')})
     return res
 
 
@@ -710,27 +720,40 @@ def route(method, name):
 
 @route('GET', 'ping')
 def api_ping(p):
-    return {'ok': True, 'version': VERSION}
+    return {'ok': True, 'version': VERSION, 'profile': load_profiles()['active']}
 
 
-def load_recent():
+def _load_recent_file(path):
     try:
-        with open(RECENT_FILE, encoding='utf-8') as fh:
+        with open(path, encoding='utf-8') as fh:
             data = json.load(fh)
         return [x for x in data if isinstance(x, str)]
     except (OSError, ValueError):
         return []
 
 
-def save_recent(lst):
+def _save_recent_file(path, lst):
     try:
-        os.makedirs(CONF_DIR, exist_ok=True)
-        tmp = RECENT_FILE + '.tmp'
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as fh:
             json.dump(lst[:20], fh, ensure_ascii=False, indent=1)
-        os.replace(tmp, RECENT_FILE)
+        os.replace(tmp, path)
     except OSError:
         pass
+
+
+def recent_file():
+    """Os repositórios recentes são de cada perfil."""
+    return os.path.join(PROFILES_DIR, active_profile()['id'], 'recent.json')
+
+
+def load_recent():
+    return _load_recent_file(recent_file())
+
+
+def save_recent(lst):
+    _save_recent_file(recent_file(), lst)
 
 
 def add_recent(path):
@@ -897,6 +920,7 @@ def api_state(p):
         'branches': branches, 'remotes': remotes, 'tags': tags, 'stashes': stashes,
         'statusSig': s1, 'refsSig': s2, 'undo': undo, 'redo': redo,
         'identity': identity, 'account': account,
+        'profile': public_profile(active_profile()), 'profileHint': profile_hint(R, remotes),
     }
 
 
@@ -989,6 +1013,8 @@ def api_diff(p):
     old = p.get('oldPath') or None
     ctx = _int(p.get('context'), 3, 0, 100000)
     paths = [x for x in (old, path) if x]
+    if p.get('base'):
+        return _diff_result(git(R, 'diff', *DIFF_OPTS, f'-U{ctx}', '-M', rev_arg(p.get('base')), sha, '--', *paths))
     parents = git(R, 'rev-list', '--parents', '-n1', sha, '--').split()[1:]
     if parents:
         out = git(R, 'diff', *DIFF_OPTS, f'-U{ctx}', '-M', parents[0], sha, '--', *paths)
@@ -1102,6 +1128,18 @@ def api_conflict_file(p):
     return res
 
 
+FILES_MAX = 30000
+
+
+@route('GET', 'files')
+def api_files(p):
+    """Arquivos do repositório (rastreados), para a paleta de comandos."""
+    R = repo_path(p)
+    out = run_git(R, ['ls-files', '-z'], check=False, timeout=60)[1]
+    files = [f for f in out.split('\0') if f]
+    return {'files': files[:FILES_MAX], 'truncated': len(files) > FILES_MAX}
+
+
 @route('POST', 'write-file')
 def api_write_file(p):
     R = repo_path(p)
@@ -1140,10 +1178,304 @@ def api_identity_set(p):
     local = p.get('scope') == 'local' and p.get('repo')
     cwd = repo_path(p) if local else os.path.expanduser('~')
     scope = '--local' if local else '--global'
+    if local and p.get('clear'):
+        for key in ('user.name', 'user.email'):
+            run_git(cwd, ['config', '--local', '--unset', key], check=False, record=True)
+        return {'ok': True}
     for key, val in (('user.name', p.get('name')), ('user.email', p.get('email'))):
         if isinstance(val, str) and val.strip():
             run_git(cwd, ['config', scope, key, val.strip()], record=True)
     return {'ok': True}
+
+
+# ---------------------------------------------------------------- preferências do sistema
+#
+# Valem para todos os perfis (tema, grafo, pull, auto-fetch…). O que é de cada perfil (contas,
+# autor dos commits, abas) fica no perfil; o que é de cada repositório, no .git/config dele.
+
+APP_SETTINGS_FILE = os.path.join(CONF_DIR, 'settings.json')
+APP_DEFAULTS = {'theme': 'sober', 'order': 'date', 'limit': 1000, 'pullMode': 'ff', 'autoFetch': 0, 'defaultBranch': 'main'}
+APP_CHOICES = {'theme': ('sober', 'vivid', 'light', 'system'), 'order': ('date', 'topo'),
+               'limit': (300, 1000, 2000, 5000, 20000), 'pullMode': ('ff', 'ffonly', 'rebase')}
+
+
+def _app_clean(key, val):
+    if key in APP_CHOICES:
+        if key == 'limit':
+            val = _int(val, -1, -1, 10 ** 6)
+        return val if val in APP_CHOICES[key] else None
+    if key == 'autoFetch':
+        v = _int(val, -1, -1, 1000)
+        return v if 0 <= v <= 60 else None
+    if key == 'defaultBranch':
+        v = (val or '').strip() if isinstance(val, str) else ''
+        if not v or len(v) > 100 or v.startswith('-'):
+            return None
+        ok = run_git(os.path.expanduser('~'), ['check-ref-format', '--branch', v], check=False)[0] == 0
+        return v if ok else None
+    return None
+
+
+def load_app_settings():
+    data = {}
+    try:
+        with open(APP_SETTINGS_FILE, encoding='utf-8') as fh:
+            raw = json.load(fh)
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                if k in APP_DEFAULTS:
+                    try:
+                        c = _app_clean(k, v)
+                    except GitError:
+                        c = None
+                    if c is not None:
+                        data[k] = c
+    except (OSError, ValueError):
+        pass
+    return {**APP_DEFAULTS, **data}
+
+
+@route('GET', 'app-settings')
+def api_app_settings(p):
+    return {'settings': load_app_settings(), 'defaults': APP_DEFAULTS, 'fresh': not os.path.exists(APP_SETTINGS_FILE)}
+
+
+@route('POST', 'app-settings')
+def api_app_settings_save(p):
+    cur = load_app_settings()
+    for k, v in (p.get('settings') or {}).items():
+        if k not in APP_DEFAULTS:
+            continue
+        c = _app_clean(k, v)
+        if c is None:
+            raise GitError(f'Valor inválido para {k}.')
+        cur[k] = c
+    os.makedirs(CONF_DIR, exist_ok=True)
+    tmp = APP_SETTINGS_FILE + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(cur, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, APP_SETTINGS_FILE)
+    return {'settings': cur}
+
+
+# ---------------------------------------------------------------- perfis
+#
+# Cada perfil (ex.: Trabalho, Pessoal) tem nome e e-mail de commit, as contas que usa e os seus
+# repositórios recentes. As contas ficam num cadastro único (o token é guardado uma vez só) e cada
+# perfil marca quais usa: só as do perfil ativo vão para o git nos push/pull/fetch/clone.
+# Na primeira vez, o perfil "Padrão" é criado com tudo o que já existia.
+
+PROFILES_FILE = os.path.join(CONF_DIR, 'profiles.json')
+PROFILES_DIR = os.path.join(CONF_DIR, 'profiles')
+PROFILE_COLORS = ['#27c5b8', '#4f8cff', '#a970ff', '#ff7a59', '#f2b134', '#3fb950', '#ff5c8a', '#8b949e']
+EMAIL_RE = re.compile(r'^[^@\s<>]+@[^@\s<>]+$')
+_PROF_LOCK = threading.RLock()
+
+
+def _save_profiles(data):
+    os.makedirs(CONF_DIR, exist_ok=True)
+    tmp = PROFILES_FILE + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, PROFILES_FILE)
+
+
+def load_profiles():
+    with _PROF_LOCK:
+        try:
+            with open(PROFILES_FILE, encoding='utf-8') as fh:
+                data = json.load(fh)
+            profs = [x for x in data.get('profiles', []) if isinstance(x, dict) and x.get('id') and x.get('name')]
+            if profs:
+                for x in profs:
+                    x['accounts'] = [a for a in x.get('accounts') or [] if isinstance(a, str)]
+                if data.get('active') not in {x['id'] for x in profs}:
+                    data['active'] = profs[0]['id']
+                return {'active': data['active'], 'profiles': profs}
+        except (OSError, ValueError, AttributeError):
+            pass
+        # Primeira vez: perfil "Padrão" com todas as contas e os recentes que já existiam.
+        pid = secrets.token_hex(6)
+        prof = {'id': pid, 'name': 'Padrão', 'color': PROFILE_COLORS[0], 'commitName': '', 'commitEmail': '',
+                'accounts': [a['id'] for a in load_accounts()], 'created': int(time.time()), 'migrated': True}
+        data = {'active': pid, 'profiles': [prof]}
+        _save_profiles(data)
+        old = _load_recent_file(RECENT_FILE)
+        if old:
+            _save_recent_file(os.path.join(PROFILES_DIR, pid, 'recent.json'), old)
+        return data
+
+
+def active_profile():
+    data = load_profiles()
+    return next(x for x in data['profiles'] if x['id'] == data['active'])
+
+
+def active_accounts():
+    ids = set(active_profile()['accounts'])
+    return [a for a in load_accounts() if a['id'] in ids]
+
+
+def public_profile(x):
+    return {k: x.get(k) for k in ('id', 'name', 'color', 'commitName', 'commitEmail', 'accounts', 'migrated')}
+
+
+def profile_add_account(acc_id):
+    with _PROF_LOCK:
+        data = load_profiles()
+        for x in data['profiles']:
+            if x['id'] == data['active'] and acc_id not in x['accounts']:
+                x['accounts'].append(acc_id)
+                _save_profiles(data)
+
+
+def profiles_drop_account(acc_id):
+    with _PROF_LOCK:
+        data = load_profiles()
+        for x in data['profiles']:
+            x['accounts'] = [a for a in x['accounts'] if a != acc_id]
+        _save_profiles(data)
+
+
+def effective_identity(R, cfg=None):
+    """Quem assina os commits feitos pelo Polvo neste repositório, e de onde veio."""
+    local = {}
+    for line in run_git(R, ['config', '--local', '--get-regexp', r'^user\.(name|email)$'], check=False)[1].splitlines():
+        k, _, v = line.partition(' ')
+        local[k.lower()] = v.strip()
+    if local.get('user.email'):
+        return {'name': local.get('user.name', ''), 'email': local['user.email'], 'source': 'repo'}
+    prof = active_profile()
+    if prof.get('commitEmail'):
+        return {'name': prof.get('commitName') or '', 'email': prof['commitEmail'], 'source': 'profile'}
+    if cfg is None:
+        cfg = {}
+        for line in run_git(R, ['config', '--get-regexp', r'^user\.(name|email)$'], check=False)[1].splitlines():
+            k, _, v = line.partition(' ')
+            cfg[k.lower()] = v.strip()
+    return {'name': cfg.get('user.name', ''), 'email': cfg.get('user.email', ''), 'source': 'global' if cfg.get('user.email') else ''}
+
+
+def profile_identity_env(repo):
+    """Variáveis para o git usar o nome/e-mail do perfil, a menos que o repositório tenha o seu (user.email local).
+    O autor original é preservado pelo git em amend, rebase e cherry-pick; só o committer muda."""
+    try:
+        prof = active_profile()
+    except Exception:
+        return {}
+    email = prof.get('commitEmail')
+    if not email or not repo or not os.path.isdir(repo):
+        return {}
+    if run_git(repo, ['config', '--local', '--get', 'user.email'], check=False)[1].strip():
+        return {}
+    name = prof.get('commitName') or email.split('@')[0]
+    return {'GIT_AUTHOR_NAME': name, 'GIT_AUTHOR_EMAIL': email, 'GIT_COMMITTER_NAME': name, 'GIT_COMMITTER_EMAIL': email}
+
+
+def profile_hint(R, remotes):
+    """Se o servidor de um remoto só tem conta em outro perfil, sugere trocar para ele.
+    Usa a URL original do remoto (antes de url.insteadOf), como o git config guarda."""
+    data = load_profiles()
+    active = data['active']
+    pool = load_accounts()
+    raw = {}
+    for line in run_git(R, ['config', '--get-regexp', r'^remote\..*\.url$'], check=False)[1].splitlines():
+        k, _, v = line.partition(' ')
+        raw[k[len('remote.'):-len('.url')]] = v.strip()
+    for r in sorted(remotes, key=lambda r: (r['name'] != 'origin', r['name'])):
+        host = parse_remote_url(raw.get(r['name']) or r.get('url'))[1]
+        if not host or accounts_for_host(host):
+            continue
+        ids = {a['id'] for a in pool if _host_only(a['host']) == _host_only(host)}
+        if not ids:
+            continue
+        for x in data['profiles']:
+            if x['id'] != active and ids & set(x['accounts']):
+                return {'id': x['id'], 'name': x['name'], 'color': x.get('color'), 'host': host, 'remote': r['name']}
+    return None
+
+
+@route('GET', 'profiles')
+def api_profiles(p):
+    data = load_profiles()
+    return {'active': data['active'], 'profiles': [public_profile(x) for x in data['profiles']],
+            'accounts': [public_account(a) for a in load_accounts()], 'colors': PROFILE_COLORS}
+
+
+@route('POST', 'profile-save')
+def api_profile_save(p):
+    """Cria (sem id) ou edita um perfil."""
+    name = (p.get('name') or '').strip()
+    if not name or len(name) > 40:
+        raise GitError('Dê um nome ao perfil (até 40 caracteres).')
+    email = (p.get('commitEmail') or '').strip()
+    if email and not EMAIL_RE.match(email):
+        raise GitError('E-mail de commit inválido.')
+    color = p.get('color') if p.get('color') in PROFILE_COLORS else None
+    known = {a['id'] for a in load_accounts()}
+    accounts = p.get('accounts')
+    with _PROF_LOCK:
+        data = load_profiles()
+        if any(x['name'].lower() == name.lower() and x['id'] != p.get('id') for x in data['profiles']):
+            raise GitError(f'Já existe um perfil chamado “{name}”.')
+        if p.get('id'):
+            prof = next((x for x in data['profiles'] if x['id'] == p['id']), None)
+            if not prof:
+                raise GitError('Perfil não encontrado.')
+        else:
+            if len(data['profiles']) >= 20:
+                raise GitError('Limite de 20 perfis.')
+            used = {x.get('color') for x in data['profiles']}
+            prof = {'id': secrets.token_hex(6), 'created': int(time.time()), 'accounts': [],
+                    'color': next((c for c in PROFILE_COLORS if c not in used), PROFILE_COLORS[0])}
+            data['profiles'].append(prof)
+        prof['name'] = name
+        prof['commitName'] = (p.get('commitName') or '').strip()[:120]
+        prof['commitEmail'] = email
+        if color:
+            prof['color'] = color
+        if isinstance(accounts, list):
+            prof['accounts'] = [a for a in dict.fromkeys(accounts) if isinstance(a, str) and a in known]
+        _save_profiles(data)
+    _PR_CACHE.clear()
+    return {'profile': public_profile(prof)}
+
+
+@route('POST', 'profile-switch')
+def api_profile_switch(p):
+    with _PROF_LOCK:
+        data = load_profiles()
+        if not any(x['id'] == p.get('id') for x in data['profiles']):
+            raise GitError('Perfil não encontrado.')
+        data['active'] = p['id']
+        _save_profiles(data)
+    _PR_CACHE.clear()
+    return {'ok': True, 'profile': public_profile(active_profile())}
+
+
+@route('POST', 'profile-delete')
+def api_profile_delete(p):
+    """Exclui um perfil (não o ativo). Com removeAccounts, também remove as contas que só ele usava (e os tokens)."""
+    with _PROF_LOCK:
+        data = load_profiles()
+        prof = next((x for x in data['profiles'] if x['id'] == p.get('id')), None)
+        if not prof:
+            raise GitError('Perfil não encontrado.')
+        if prof['id'] == data['active']:
+            raise GitError('Troque para outro perfil antes de excluir este.')
+        data['profiles'] = [x for x in data['profiles'] if x['id'] != prof['id']]
+        _save_profiles(data)
+        still = {a for x in data['profiles'] for a in x['accounts']}
+        orphan = [a for a in prof['accounts'] if a not in still]
+    removed = []
+    if p.get('removeAccounts') and orphan:
+        with _ACC_LOCK:
+            save_accounts([a for a in load_accounts() if a['id'] not in orphan])
+        for a in orphan:
+            token_delete(a)
+            removed.append(a)
+    shutil.rmtree(os.path.join(PROFILES_DIR, prof['id']), ignore_errors=True)
+    return {'ok': True, 'removedAccounts': removed, 'orphanAccounts': [a for a in orphan if a not in removed]}
 
 
 # ---------------------------------------------------------------- contas (GitHub / GitLab)
@@ -1158,7 +1490,7 @@ ACCOUNTS_FILE = os.path.join(CONF_DIR, 'accounts.json')
 TOKENS_FILE = os.path.join(CONF_DIR, 'tokens.json')
 KEYCHAIN_SERVICE = 'Polvo'
 SECURITY = '/usr/bin/security'
-_ACC_LOCK = threading.Lock()
+_ACC_LOCK = threading.RLock()
 TOKEN_RE = re.compile(r'^[A-Za-z0-9_\-.~+/=]{8,512}$')
 HOST_RE = re.compile(r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?$')
 SAFE_USER_RE = re.compile(r'[^A-Za-z0-9._-]')
@@ -1167,6 +1499,56 @@ _REPO_CACHE = {}
 # Só para os testes automatizados: API falsa (http://127.0.0.1:porta) e tokens em arquivo em vez do Keychain.
 TEST_API = os.environ.get('POLVO_TEST_API_URL', '')
 USE_KEYCHAIN = IS_MAC and os.environ.get('POLVO_TOKEN_STORE') != 'file'
+# Linux: chaveiro do sistema pelo Secret Service (secret-tool, do pacote libsecret).
+SECRET_TOOL = shutil.which('secret-tool') if not IS_MAC and not IS_WIN else None
+_SECRET = {'ok': None}
+
+
+def use_secret_service():
+    """True se o chaveiro do Linux está disponível (testado uma vez). Na primeira vez, migra os tokens do arquivo."""
+    if not SECRET_TOOL or os.environ.get('POLVO_TOKEN_STORE') == 'file':
+        return False
+    if _SECRET['ok'] is None:
+        try:
+            p = subprocess.run([SECRET_TOOL, 'lookup', 'service', KEYCHAIN_SERVICE, 'account', '__polvo_probe__'],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=10)
+            _SECRET['ok'] = p.returncode in (0, 1) and not p.stderr.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            _SECRET['ok'] = False
+        if _SECRET['ok']:
+            _migrate_file_tokens()
+    return _SECRET['ok']
+
+
+def _secret_store(acc_id, token, label):
+    # O token vai pela entrada padrão: não aparece na lista de processos.
+    p = subprocess.run([SECRET_TOOL, 'store', f'--label={label}', 'service', KEYCHAIN_SERVICE, 'account', acc_id],
+                       input=token.encode(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+    return p.returncode == 0
+
+
+def _secret_lookup(acc_id):
+    try:
+        p = subprocess.run([SECRET_TOOL, 'lookup', 'service', KEYCHAIN_SERVICE, 'account', acc_id],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return p.stdout.decode().strip() or None if p.returncode == 0 else None
+
+
+def _migrate_file_tokens():
+    """Tokens gravados em arquivo (antes de haver chaveiro) vão para o chaveiro, e o arquivo é limpo."""
+    with _ACC_LOCK:
+        d = _tok_file_load()
+        if not d:
+            return
+        left = {k: v for k, v in d.items() if not (_secret_store(k, v, f'Polvo: {k}') and _secret_lookup(k) == v)}
+        if left != d:
+            _tok_file_save(left)
+
+
+def token_store_name():
+    return 'Keychain' if USE_KEYCHAIN else 'chaveiro do sistema' if use_secret_service() else 'arquivo local'
 
 
 def load_accounts():
@@ -1226,6 +1608,11 @@ def token_set(acc_id, token, label):
         if token_get(acc_id) != token:
             raise GitError('Não consegui gravar o token no Keychain do macOS.')
         return
+    if use_secret_service():
+        label = re.sub(r'[^A-Za-z0-9@._: -]', '', label)[:120]
+        if _secret_store(acc_id, token, label) and _secret_lookup(acc_id) == token:
+            return
+        raise GitError('Não consegui gravar o token no chaveiro do sistema (Secret Service).')
     with _ACC_LOCK:
         d = _tok_file_load()
         d[acc_id] = token
@@ -1240,6 +1627,8 @@ def token_get(acc_id):
         except (OSError, subprocess.TimeoutExpired):
             return None
         return p.stdout.decode().strip() or None if p.returncode == 0 else None
+    if use_secret_service():
+        return _secret_lookup(acc_id) or _tok_file_load().get(acc_id)
     return _tok_file_load().get(acc_id)
 
 
@@ -1248,6 +1637,9 @@ def token_delete(acc_id):
         subprocess.run([SECURITY, 'delete-generic-password', '-s', KEYCHAIN_SERVICE, '-a', acc_id],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
         return
+    if use_secret_service():
+        subprocess.run([SECRET_TOOL, 'clear', 'service', KEYCHAIN_SERVICE, 'account', acc_id],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
     with _ACC_LOCK:
         d = _tok_file_load()
         if d.pop(acc_id, None) is not None:
@@ -1263,7 +1655,7 @@ def _host_only(host):
 def cred_config(repo, cmd, account=None):
     """-c ... para o git usar o token da conta certa em cada servidor. `account`: '' = sem vínculo
     (clone), um id = conta escolhida, None = usa a conta vinculada ao repositório (polvo.account)."""
-    accs = load_accounts()
+    accs = active_accounts()
     if not accs:
         return [], {}
     bound = account
@@ -1278,6 +1670,8 @@ def cred_config(repo, cmd, account=None):
         user = SAFE_USER_RE.sub('', a.get('username') or '') or 'oauth2'
         if USE_KEYCHAIN:
             get_tok = f'{SECURITY} find-generic-password -s {KEYCHAIN_SERVICE} -a {a["id"]} -w 2>/dev/null'
+        elif use_secret_service() and _secret_lookup(a['id']):
+            get_tok = f'{shlex.quote(SECRET_TOOL)} lookup service {KEYCHAIN_SERVICE} account {a["id"]} 2>/dev/null'
         else:
             tok = token_get(a['id'])
             if not tok:
@@ -1313,7 +1707,7 @@ def _known_provider(host):
 
 def accounts_for_host(host, accs=None):
     h = _host_only(host or '')
-    return [a for a in (accs if accs is not None else load_accounts()) if _host_only(a['host']) == h]
+    return [a for a in (accs if accs is not None else active_accounts()) if _host_only(a['host']) == h]
 
 
 def repo_account_info(R, remotes, head):
@@ -1322,7 +1716,7 @@ def repo_account_info(R, remotes, head):
     for line in run_git(R, ['config', '--get-regexp', r'^(user\.(name|email)|polvo\.account)$'], check=False)[1].splitlines():
         k, _, v = line.partition(' ')
         cfg[k.lower()] = v.strip()
-    accs = load_accounts()
+    accs = active_accounts()
     bound = cfg.get('polvo.account', '')
     for r in remotes:
         scheme, host, path = parse_remote_url(r.get('url'))
@@ -1352,7 +1746,7 @@ def repo_account_info(R, remotes, head):
         a = find_account(main['account']['id'])
         if a:
             account = {**public_account(a), 'remote': main['name'], 'bound': bound == a['id']}
-    return {'name': cfg.get('user.name', ''), 'email': cfg.get('user.email', '')}, account
+    return effective_identity(R, cfg), account
 
 
 def apply_identity(R, acc):
@@ -1403,17 +1797,25 @@ def provider_request(provider, host, token, path, method='GET', body=None):
     except urllib.error.HTTPError as e:
         try:
             info = json.loads(e.read(65536).decode('utf-8', 'replace'))
-            detail = str(info.get('message') or info.get('error_description') or info.get('error') or '')
+            msg = info.get('message') or info.get('error_description') or info.get('error') or ''
+            detail = '; '.join(map(str, msg)) if isinstance(msg, list) else str(msg)
+            extra = [x.get('message') or x.get('code') if isinstance(x, dict) else x for x in (info.get('errors') or [])]
+            if extra:
+                detail += ' — ' + '; '.join(str(x) for x in extra if x)
         except Exception:
             detail = ''
         if e.code == 401:
             raise GitError(f'{name} recusou o token (inválido, expirado ou revogado).', detail=detail)
+        if e.code == 403 and 'insufficient_scope' in detail:
+            raise GitError(f'O token do {name} não tem o escopo necessário para esta ação.', detail=detail)
         if e.code == 403:
             sso = 'SAML' in detail or 'SSO' in detail
             raise GitError(f'{name} negou acesso: ' + ('autorize o token para a organização (SSO).' if sso
                                                           else 'o token não tem a permissão necessária.'), detail=detail)
         if e.code == 404:
             raise GitError(f'Não encontrei a API do {name} em {host}. Confira o endereço e o tipo de servidor.', detail=detail)
+        if e.code in (409, 422) and detail:
+            raise GitError(f'{name} recusou: {detail}', detail=detail)
         raise GitError(f'{name} respondeu com erro HTTP {e.code}.', detail=detail)
     except urllib.error.URLError as e:
         reason = e.reason
@@ -1490,7 +1892,17 @@ def _norm_host(raw, provider):
 
 @route('GET', 'accounts')
 def api_accounts(p):
-    return {'accounts': [public_account(a) for a in load_accounts()], 'store': 'Keychain' if USE_KEYCHAIN else 'arquivo local'}
+    """Contas do perfil ativo; as dos outros perfis vêm em `others` (com os nomes dos perfis que as usam)."""
+    ids = set(active_profile()['accounts'])
+    data = load_profiles()
+    accs = load_accounts()
+    others = []
+    for a in accs:
+        if a['id'] not in ids:
+            names = [x['name'] for x in data['profiles'] if a['id'] in x['accounts']]
+            others.append({**public_account(a), 'profiles': names})
+    return {'accounts': [public_account(a) for a in accs if a['id'] in ids], 'others': others,
+            'profile': public_profile(active_profile()), 'store': token_store_name()}
 
 
 @route('POST', 'account-add')
@@ -1526,6 +1938,7 @@ def api_account_add(p):
             acc['avatar'] = avatar
         save_accounts(accs + [acc])
     _REPO_CACHE.pop(acc['id'], None)
+    profile_add_account(acc['id'])
     return {'account': public_account(acc), 'created': created}
 
 
@@ -1555,6 +1968,7 @@ def api_account_remove(p):
         if not any(a['id'] == p.get('id') for a in accs):
             raise GitError('Conta não encontrada.')
         save_accounts([a for a in accs if a['id'] != p['id']])
+    profiles_drop_account(p['id'])
     token_delete(p['id'])
     _REPO_CACHE.pop(p['id'], None)
     return {'ok': True}
@@ -1876,9 +2290,37 @@ def _is_merge(R, sha):
     return len(git(R, 'rev-list', '--parents', '-n1', sha, '--').split()) > 2
 
 
+MULTI_MAX = 200
+
+
+def _sha_list(p):
+    """Lista de commits de `shas` (lista ou texto separado por vírgulas), na ordem recebida, sem repetidos."""
+    raw = p.get('shas')
+    if isinstance(raw, str):
+        raw = [x for x in raw.split(',') if x.strip()]
+    if not isinstance(raw, list) or not raw:
+        raise GitError('Nenhum commit selecionado.')
+    if len(raw) > MULTI_MAX:
+        raise GitError(f'Selecione no máximo {MULTI_MAX} commits.')
+    out = []
+    for x in raw:
+        s = rev_arg(str(x).strip())
+        if s not in out:
+            out.append(s)
+    return out
+
+
 @route('POST', 'cherry-pick')
 def api_cherry_pick(p):
     R = repo_path(p)
+    if p.get('shas'):
+        shas = _sha_list(p)  # do mais antigo para o mais novo
+        if len(shas) > 1:
+            if any(_is_merge(R, s) for s in shas):
+                raise GitError('Há commits de merge na seleção: faça o cherry-pick deles um por vez.')
+            with tracked(R, f'Cherry-pick de {len(shas)} commits'):
+                return mutate(R, 'cherry-pick', *shas, timeout=600)
+        p = {**p, 'sha': shas[0]}
     sha = rev_arg(p.get('sha'))
     with tracked(R, f'Cherry-pick de {sha[:7]}'):
         return mutate(R, 'cherry-pick', *(['-m', '1'] if _is_merge(R, sha) else []), sha)
@@ -1887,9 +2329,96 @@ def api_cherry_pick(p):
 @route('POST', 'revert')
 def api_revert(p):
     R = repo_path(p)
+    if p.get('shas'):
+        shas = _sha_list(p)  # do mais novo para o mais antigo
+        if len(shas) > 1:
+            if any(_is_merge(R, s) for s in shas):
+                raise GitError('Há commits de merge na seleção: reverta-os um por vez.')
+            with tracked(R, f'Revert de {len(shas)} commits'):
+                return mutate(R, 'revert', '--no-edit', *shas, timeout=600)
+        p = {**p, 'sha': shas[0]}
     sha = rev_arg(p.get('sha'))
     with tracked(R, f'Revert de {sha[:7]}'):
         return mutate(R, 'revert', '--no-edit', *(['-m', '1'] if _is_merge(R, sha) else []), sha)
+
+
+def _squash_info(R, shas):
+    """Confere se os commits podem virar um só: seguidos na linha principal do HEAD e sem merges."""
+    info = {'ok': False, 'reason': '', 'base': '', 'published': False, 'messages': [], 'order': []}
+    if len(shas) < 2:
+        info['reason'] = 'Selecione pelo menos 2 commits.'
+        return info
+    line = git(R, 'rev-list', '--first-parent', f'--max-count={PLAN_MAX}', 'HEAD', '--').split()
+    pos = {s: i for i, s in enumerate(line)}
+    full = [git(R, 'rev-parse', '--verify', '--quiet', s + '^{commit}').strip() for s in shas]
+    if any(s not in pos for s in full):
+        info['reason'] = 'Só dá para juntar commits do branch atual (que estão no histórico do HEAD).'
+        return info
+    idx = sorted(pos[s] for s in full)
+    if idx[-1] - idx[0] != len(idx) - 1:
+        info['reason'] = 'Os commits precisam ser seguidos, sem outros commits no meio.'
+        return info
+    order = [line[i] for i in reversed(idx)]  # do mais antigo para o mais novo
+    above = line[:idx[0]]  # commits depois da seleção, que serão reaplicados
+    if any(_is_merge(R, s) for s in order + above):
+        info['reason'] = 'Há commits de merge na seleção ou depois dela: o squash precisa de histórico linear.'
+        return info
+    oldest = order[0]
+    parents = git(R, 'rev-list', '--parents', '-n1', oldest, '--').split()[1:]
+    info['base'] = parents[0] if parents else 'ROOT'
+    info['published'] = bool(run_git(R, ['for-each-ref', '--contains', oldest, '--count=1', '--format=%(refname)', 'refs/remotes'],
+                                     check=False)[1].strip())
+    info['messages'] = [git(R, 'log', '-1', '--format=%B', s, '--').rstrip('\n') for s in order]
+    info['order'] = order
+    info['after'] = len(above)
+    info['ok'] = True
+    return info
+
+
+@route('GET', 'multi-info')
+def api_multi_info(p):
+    """O que dá para fazer com vários commits selecionados no grafo."""
+    R = repo_path(p)
+    shas = _sha_list(p)
+    commits = []
+    for s in shas:
+        in_head = run_git(R, ['merge-base', '--is-ancestor', s, 'HEAD'], check=False)[0] == 0
+        commits.append({'sha': s, 'inHead': in_head, 'merge': _is_merge(R, s)})
+    return {'commits': commits, 'squash': _squash_info(R, shas)}
+
+
+@route('POST', 'squash')
+def api_squash(p):
+    """Junta commits seguidos do branch atual num só, com a mensagem escolhida (via rebase interativo)."""
+    R = repo_path(p)
+    info = _squash_info(R, _sha_list(p))
+    if not info['ok']:
+        raise GitError(info['reason'])
+    message = p.get('message')
+    if not isinstance(message, str) or not message.strip():
+        message = '\n\n'.join(m for m in info['messages'] if m.strip())
+    order = info['order']
+    edits = {order[0]: {'action': 'pick'}}
+    for s in order[1:-1]:
+        edits[s] = {'action': 'fixup'}
+    edits[order[-1]] = {'action': 'squash', 'message': message}
+    return api_rebase_interactive({**p, 'base': info['base'], 'edits': edits, 'label': f'Squash de {len(order)} commits'})
+
+
+@route('GET', 'compare')
+def api_compare(p):
+    """Arquivos alterados entre dois commits (base → sha)."""
+    R = repo_path(p)
+    base, sha = rev_arg(p.get('base')), rev_arg(p.get('sha'))
+    files = parse_name_status_z(git(R, 'diff', '--name-status', '-z', '-M', base, sha, '--'))
+    stats = parse_numstat_z(git(R, 'diff', '--numstat', '-z', '-M', base, sha, '--'))
+    for x in files:
+        a, d = stats.get(x['path'], (0, 0))
+        x['add'], x['del'], x['binary'] = a, d, a is None
+    ahead = git(R, 'rev-list', '--count', f'{base}..{sha}', '--').strip()
+    behind = git(R, 'rev-list', '--count', f'{sha}..{base}', '--').strip()
+    return {'base': git(R, 'rev-parse', base).strip(), 'sha': git(R, 'rev-parse', sha).strip(),
+            'files': files[:MAX_FILES], 'truncated': len(files) > MAX_FILES, 'ahead': int(ahead or 0), 'behind': int(behind or 0)}
 
 
 @route('POST', 'reset')
@@ -2193,10 +2722,226 @@ def api_rebase_interactive(p):
     with open(todo_file, 'w', encoding='utf-8', newline='\n') as fh:
         fh.write('\n'.join(lines) + '\n')
     args = ['rebase', '-i', '--autostash', '--no-autosquash', '--root' if base == 'ROOT' else rev_arg(base)]
-    with tracked(R, 'Rebase interativo'):
+    with tracked(R, p.get('label') or 'Rebase interativo'):
         res = mutate(R, *args, timeout=600, env_extra={'GIT_SEQUENCE_EDITOR': 'cp ' + _sh_quote(todo_file)})
     if not repo_operation(gd):
         shutil.rmtree(work, ignore_errors=True)
+    return res
+
+
+# ---------------------------------------------------------------- pull requests / merge requests
+
+_PR_CACHE = {}
+PR_CACHE_TTL = 60
+PR_MAX = 50
+CI_MAX = 20
+
+
+def _pr_target(R, remote=None):
+    """Remoto, conta e projeto usados para a API de PR/MR deste repositório (ou None + motivo)."""
+    urls = {}
+    for line in run_git(R, ['config', '--get-regexp', r'^remote\..*\.url$'], check=False)[1].splitlines():
+        k, _, v = line.partition(' ')
+        urls[k[len('remote.'):-len('.url')]] = v.strip()
+    if not urls:
+        return None, 'Este repositório não tem remotos.'
+    remotes = [{'name': n, 'url': u} for n, u in urls.items()]
+    up = run_git(R, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], check=False)[1].strip()
+    _, account = repo_account_info(R, remotes, {'upstream': up if '/' in up else None})
+    rem = next((r for r in remotes if r['name'] == remote), None) if remote else None
+    if rem is None and account:
+        rem = next((r for r in remotes if r['name'] == account['remote']), None)
+    if rem is None:
+        rem = next((r for r in remotes if r.get('provider')), remotes[0])
+    if not rem.get('provider'):
+        return None, f'O remoto {rem["name"]} não é do GitHub nem do GitLab (ou o servidor não tem conta conectada).'
+    if not rem.get('account'):
+        return {'remote': rem['name'], 'host': rem.get('host'), 'provider': rem['provider']}, \
+            f'Conecte uma conta de {rem.get("host")} para ver e criar {"pull" if rem["provider"] == "github" else "merge"} requests.'
+    _, _, path = parse_remote_url(rem['url'])
+    path = re.sub(r'\.git$', '', path or '').strip('/')
+    acc, tok = _account_token(rem['account']['id'])
+    return {'remote': rem['name'], 'host': acc['host'], 'provider': acc['provider'], 'path': path,
+            'webUrl': rem.get('webUrl'), 'account': acc, 'token': tok}, ''
+
+
+def _pr_api(t, suffix, method='GET', body=None):
+    if t['provider'] == 'github':
+        base = '/repos/' + '/'.join(urllib.parse.quote(x, safe='') for x in t['path'].split('/')[:2])
+    else:
+        base = '/projects/' + urllib.parse.quote(t['path'], safe='')
+    return provider_request(t['provider'], t['host'], t['token'], base + suffix, method=method, body=body)[0]
+
+
+def _pr_norm(t, x):
+    if t['provider'] == 'github':
+        head, base = x.get('head') or {}, x.get('base') or {}
+        hrepo, brepo = head.get('repo') or {}, base.get('repo') or {}
+        return {'number': x.get('number'), 'title': x.get('title') or '', 'url': x.get('html_url') or '',
+                'author': (x.get('user') or {}).get('login') or '', 'source': head.get('ref') or '', 'target': base.get('ref') or '',
+                'sha': head.get('sha') or '', 'draft': bool(x.get('draft')), 'updated': x.get('updated_at') or '',
+                'fork': bool(hrepo.get('full_name')) and hrepo.get('full_name') != brepo.get('full_name') or not hrepo,
+                'state': x.get('state') or '', 'ci': None}
+    return {'number': x.get('iid'), 'title': x.get('title') or '', 'url': x.get('web_url') or '',
+            'author': (x.get('author') or {}).get('username') or '', 'source': x.get('source_branch') or '',
+            'target': x.get('target_branch') or '', 'sha': x.get('sha') or '',
+            'draft': bool(x.get('draft') or x.get('work_in_progress')), 'updated': x.get('updated_at') or '',
+            'fork': x.get('source_project_id') not in (None, x.get('target_project_id')), 'state': x.get('state') or '',
+            'ci': _gl_ci((x.get('head_pipeline') or x.get('pipeline') or {}).get('status'))}
+
+
+def _gl_ci(status):
+    if not status:
+        return None
+    if status == 'success':
+        return 'success'
+    if status == 'failed':
+        return 'failed'
+    if status in ('canceled', 'skipped'):
+        return 'canceled'
+    return 'running'
+
+
+def _pr_ci(t, pr):
+    """Status do CI do PR: success, failed, running, canceled ou None (sem CI)."""
+    try:
+        if t['provider'] == 'gitlab':
+            full = _pr_api(t, f'/merge_requests/{int(pr["number"])}')
+            return _gl_ci(((full or {}).get('head_pipeline') or {}).get('status'))
+        if not pr.get('sha'):
+            return None
+        states = []
+        st = _pr_api(t, f'/commits/{pr["sha"]}/status') or {}
+        if st.get('total_count'):
+            states.append({'success': 'success', 'pending': 'running'}.get(st.get('state'), 'failed'))
+        runs = (_pr_api(t, f'/commits/{pr["sha"]}/check-runs?per_page=100') or {}).get('check_runs') or []
+        for r in runs:
+            if r.get('status') != 'completed':
+                states.append('running')
+            elif r.get('conclusion') in ('success', 'neutral', 'skipped'):
+                states.append('success')
+            elif r.get('conclusion') == 'cancelled':
+                states.append('canceled')
+            else:
+                states.append('failed')
+        for s in ('failed', 'running', 'canceled', 'success'):
+            if s in states:
+                return s
+        return None
+    except GitError:
+        return None
+
+
+@route('GET', 'pr-list')
+def api_pr_list(p):
+    """PRs/MRs abertos do repositório (do remoto ligado a uma conta), com status do CI."""
+    R = repo_path(p)
+    t, why = _pr_target(R, p.get('remote'))
+    if not t or 'token' not in t:
+        return {'available': False, 'reason': why, 'remote': (t or {}).get('remote'), 'host': (t or {}).get('host'),
+                'provider': (t or {}).get('provider')}
+    key = (R, t['remote'], t['account']['id'], t['path'])
+    hit = _PR_CACHE.get(key)
+    if hit and time.time() - hit[0] < PR_CACHE_TTL and p.get('refresh') not in ('1', 'true'):
+        return hit[1]
+    if t['provider'] == 'github':
+        lst = _pr_api(t, f'/pulls?state=open&per_page={PR_MAX}&sort=updated&direction=desc')
+        info = _pr_api(t, '') or {}
+    else:
+        lst = _pr_api(t, f'/merge_requests?state=opened&per_page={PR_MAX}&order_by=updated_at')
+        info = _pr_api(t, '') or {}
+    prs = [_pr_norm(t, x) for x in (lst or []) if isinstance(x, dict)]
+    need = [x for x in prs[:CI_MAX] if x['ci'] is None]
+    if need:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            for x, ci in zip(need, ex.map(lambda x: _pr_ci(t, x), need)):
+                x['ci'] = ci
+    res = {'available': True, 'provider': t['provider'], 'host': t['host'], 'remote': t['remote'], 'project': t['path'],
+           'webUrl': t.get('webUrl'), 'defaultBranch': info.get('default_branch') or '', 'account': t['account']['username'],
+           'prs': prs}
+    _PR_CACHE[key] = (time.time(), res)
+    return res
+
+
+def _pr_cache_clear(R):
+    for k in [k for k in _PR_CACHE if k[0] == R]:
+        _PR_CACHE.pop(k, None)
+
+
+@route('POST', 'pr-create')
+def api_pr_create(p):
+    R = repo_path(p)
+    t, why = _pr_target(R, p.get('remote'))
+    if not t or 'token' not in t:
+        raise GitError(why)
+    source = rev_arg(p.get('source'), 'nome de branch')
+    target = rev_arg(p.get('target'), 'nome de branch')
+    title = (p.get('title') or '').strip()
+    body = p.get('body') or ''
+    if not title:
+        raise GitError('Escreva um título.')
+    if source == target:
+        raise GitError('O branch de origem e o de destino são o mesmo.')
+    if not _ref_target(R, f'refs/remotes/{t["remote"]}/{source}'):
+        raise GitError(f'O branch {source} ainda não está em {t["remote"]}. Faça push dele primeiro.')
+    kind = 'pull request' if t['provider'] == 'github' else 'merge request'
+    try:
+        if t['provider'] == 'github':
+            x = _pr_api(t, '/pulls', 'POST', {'title': title, 'head': source, 'base': target, 'body': body,
+                                              'draft': bool(p.get('draft'))})
+        else:
+            x = _pr_api(t, '/merge_requests', 'POST', {
+                'source_branch': source, 'target_branch': target, 'description': body,
+                'title': ('Draft: ' + title) if p.get('draft') and not re.match(r'(?i)^(draft|wip)\b', title) else title,
+                'remove_source_branch': bool(p.get('removeSource')), 'squash': bool(p.get('squash'))})
+    except GitError as e:
+        d = (e.detail or '').lower()
+        if 'already exist' in d:
+            raise GitError(f'Já existe um {kind} aberto para o branch {source}.', detail=e.detail)
+        if t['provider'] == 'gitlab' and ('scope' in d or 'permissão' in str(e) or 'escopo' in str(e)):
+            raise GitError('Para criar merge requests, o token do GitLab precisa do escopo "api" (read_api não basta). '
+                           'Crie um token novo com api + write_repository e atualize a conta em Contas.', detail=e.detail)
+        if t['provider'] == 'github' and 'no commits between' in d:
+            raise GitError(f'Não há commits de diferença entre {source} e {target}.', detail=e.detail)
+        raise
+    _pr_cache_clear(R)
+    return {'ok': True, 'pr': _pr_norm(t, x or {})}
+
+
+@route('POST', 'pr-checkout')
+def api_pr_checkout(p):
+    """Checkout do branch de um PR/MR. Se vier de um fork, baixa o head do PR num branch local pr/N."""
+    R = repo_path(p)
+    t, why = _pr_target(R, p.get('remote'))
+    if not t or 'token' not in t:
+        raise GitError(why)
+    n = _int(p.get('number'), 0, 1, 10 ** 9)
+    if not n:
+        raise GitError('Número do PR inválido.')
+    pr = _pr_norm(t, _pr_api(t, f'/pulls/{n}' if t['provider'] == 'github' else f'/merge_requests/{n}') or {})
+    if not pr['number']:
+        raise GitError('PR não encontrado.')
+    remote = t['remote']
+    if not pr['fork']:
+        source = rev_arg(pr['source'], 'nome de branch')
+        mutate(R, 'fetch', remote, f'+refs/heads/{source}:refs/remotes/{remote}/{source}', timeout=600)
+        res = api_checkout({**p, 'kind': 'remote', 'ref': f'{remote}/{source}', 'local': source})
+    else:
+        local = f'pr/{n}'
+        ref = f'refs/pull/{n}/head' if t['provider'] == 'github' else f'refs/merge-requests/{n}/head'
+        mutate(R, 'fetch', remote, ref, timeout=600)
+        sha = git(R, 'rev-parse', 'FETCH_HEAD').strip()
+        cur = _head_ref(R)['branch']
+        if cur == local:
+            res = mutate(R, 'merge', '--ff-only', sha)
+        else:
+            if _ref_target(R, 'refs/heads/' + local):
+                run_git(R, ['branch', '-f', local, sha], record=True)
+            else:
+                api_branch({**p, 'name': local, 'at': sha, 'checkout': False})
+            res = api_checkout({**p, 'kind': 'local', 'ref': local})
+    res['pr'] = pr
     return res
 
 
@@ -2298,8 +3043,19 @@ def api_app_events(p):
     return {'events': out}
 
 
+LINUX_APP = os.path.join(HERE, 'linux-app.py')
+
+
 def native_app_installed():
-    return IS_MAC and os.path.isfile(os.path.join(MAC_APP, 'Contents', 'MacOS', 'applet'))
+    if IS_MAC:
+        return os.path.isfile(os.path.join(MAC_APP, 'Contents', 'MacOS', 'applet'))
+    if IS_WIN or not os.path.isfile(LINUX_APP) or not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
+        return False
+    try:  # GTK + WebKitGTK disponíveis?
+        return subprocess.run([sys.executable, LINUX_APP, '--check'], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=15).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def ask_running_window(port, repo):
@@ -2452,7 +3208,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, 'Não encontrado', 'text/plain; charset=utf-8')
         extra = {}
         if fname == 'index.html':
-            data = data.replace(b'__POLVO_TOKEN__', TOKEN.encode())
+            data = (data.replace(b'__POLVO_TOKEN__', TOKEN.encode()).replace(b'__POLVO_PROFILE__', load_profiles()['active'].encode())
+                    .replace(b'__POLVO_SETTINGS__', html.escape(json.dumps(load_app_settings()), quote=True).encode()))
             extra = {'Content-Security-Policy': PAGE_CSP, 'X-Frame-Options': 'DENY'}
         self._send(200, data, ctype, extra)
 
@@ -2521,8 +3278,8 @@ def find_chromium():
                 if os.path.isfile(cand):
                     return cand
         return None
-    for exe in ('chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable', 'brave-browser',
-                'microsoft-edge', 'vivaldi'):
+    for exe in ('chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable', 'brave-browser', 'brave',
+                'microsoft-edge', 'microsoft-edge-stable', 'vivaldi'):
         path = shutil.which(exe)
         if path:
             return path
@@ -2604,13 +3361,18 @@ def main():
         return
 
     if native_app_installed() and not args.no_browser and not args.browser and not os.environ.get('POLVO_BROWSER'):
-        # No macOS com o Polvo.app instalado, o comando `polvo` abre o app (janela própria, ícone no Dock).
+        # Com o app nativo (Polvo.app no macOS, linux-app.py no Linux), o comando `polvo` abre a janela própria.
         try:
             os.makedirs(CONF_DIR, exist_ok=True)
             with open(PENDING_FILE, 'w', encoding='utf-8') as fh:
                 fh.write(repo or '')
-            subprocess.run(['open', MAC_APP], check=True, timeout=30)
-            print('Abrindo o Polvo.app…')
+            if IS_MAC:
+                subprocess.run(['open', MAC_APP], check=True, timeout=30)
+                print('Abrindo o Polvo.app…')
+            else:
+                os.remove(PENDING_FILE)
+                _spawn([sys.executable, LINUX_APP] + ([repo] if repo else []))
+                print('Abrindo o Polvo…')
             return
         except (OSError, subprocess.SubprocessError):
             pass

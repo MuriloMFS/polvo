@@ -8,3 +8,6 @@ desktop.ini
 .vscode/
 .idea/
 *.swp
+
+# logs e arquivos locais
+*.log
