@@ -474,6 +474,19 @@ def head_valid(R):
     return run_git(R, ['rev-parse', '-q', '--verify', 'HEAD^{commit}'], check=False)[0] == 0
 
 
+def branch_rewritten(R, head):
+    """True quando o branch divergiu do upstream porque VOCÊ reescreveu commits que já tinham sido enviados
+    (amend, rebase, squash): o commit que está no remoto já foi o topo deste branch (está no reflog dele).
+    Aí o certo é force push, não pull (o pull juntaria as duas versões dos mesmos commits e daria conflito)."""
+    if not (head.get('branch') and head.get('upstream') and head.get('ahead') and head.get('behind')):
+        return False
+    up = run_git(R, ['rev-parse', '-q', '--verify', f'refs/remotes/{head["upstream"]}^{{commit}}'], check=False)[1].strip()
+    if not up:
+        return False
+    log = run_git(R, ['reflog', 'show', '--format=%H', '-n', '300', f'refs/heads/{head["branch"]}', '--'], check=False)[1].split()
+    return up in log
+
+
 def parse_status(out):
     head = {'sha': None, 'branch': None, 'upstream': None, 'ahead': 0, 'behind': 0, 'detached': False}
     staged, unstaged, conflicted = [], [], []
@@ -890,6 +903,7 @@ def api_state(p):
     gd = _GITDIR.get(R) or os.path.join(R, '.git')
     st_out, refs_out = _status_raw(R), _refs_raw(R)
     head, staged, unstaged, conflicted, truncated = parse_status(st_out)
+    head['rewritten'] = branch_rewritten(R, head)
     remotes = parse_remotes(git(R, 'remote', '-v'))
     names = [r['name'] for r in remotes]
     branches, rbranches, tags = parse_refs(refs_out, names)

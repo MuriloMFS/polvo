@@ -47,4 +47,25 @@ t.check('depois do push o spinner some e o ícone volta', (await ev(`!$('#tb-pus
 t.check('o push esperou o hook (≥ 2 s)', Date.now() - t0 >= 2000);
 t.check('push concluído', /Push concluído/.test(await ev('document.body.innerText')));
 
+// ---- amend de um commit já enviado (o caso que dava conflito): o certo é force push, não pull
+await ev(`$$('#toasts .toast').forEach(x => x.remove())`);
+await ev(`(async () => { await rpost('write-file', { path: 'esqueci.txt', content: 'x\\n' }); await rpost('stage-all'); await refresh(); selectCommit('WIP'); })()`); await sleep(700);
+await click(`$('#cb-amend')`, { wait: 600 });
+t.check('marcar amend num commit já enviado avisa que vai precisar de force push', /force push \(não pull\)/.test(await ev(`$('#cb-hint').textContent`)));
+await click(`$('#cb-commit')`, { wait: 400 });
+t.check('antes do amend, confirma que o commit já foi enviado', /já foi enviado/.test(await ev(`$('.modal')?.innerText || ''`)));
+await click(`$$('.modal .btn').find(b => /Amend mesmo assim/.test(b.textContent))`, { wait: 1200 }); await p.settle();
+t.check('depois do amend: branch reescrito (↑1 ↓1)', (await ev(`[S.state.head.ahead, S.state.head.behind, S.state.head.rewritten].join()`)) === '1,1,true');
+t.check('aviso oferece force push', /Force push/.test(await ev(`$('#toasts').innerText`)));
+await ev(`$$('#toasts .toast').forEach(x => x.remove())`);
+await ev(`$('#tb-push').click()`); await sleep(3000); await p.settle();
+t.check('push recusado oferece force push (e não "Fazer pull agora")', /reescreveu commits[\s\S]*Force push/.test(await ev(`$('#toasts').innerText`)) && !/Fazer pull agora/.test(await ev(`$('#toasts').innerText`)));
+await ev(`$$('#toasts .toast').forEach(x => x.remove())`);
+p.errors.splice(0, p.errors.length, ...p.errors.filter(e => !/rejected|non-fast-forward|failed to push|Push rejeitado/.test(e)));  // recusa esperada acima
+await click(`$('#tb-pull')`, { wait: 400 });
+t.check('Pull avisa que o branch foi reescrito antes de juntar', /Seu branch foi reescrito/.test(await ev(`$('.modal')?.innerText || ''`)));
+await click(`$$('.modal .btn').find(b => /^Force push/.test(b.textContent))`, { wait: 400 });
+await click(`$$('.modal .btn').find(b => b.textContent === 'Force push')`, { wait: 3500 }); await p.settle();
+t.check('force push envia a versão nova sem conflito', (await ev(`[S.state.head.ahead, S.state.head.behind, S.state.head.rewritten, S.state.operation || ''].join()`)) === '0,0,false,');
+
 t.finish(p);

@@ -153,7 +153,14 @@ function toastError(e) {
   console.error(e);
   const d = e.detail || '', actions = [];
   if (/Please tell me who you are|empty ident name/i.test(d)) actions.push({ label: 'Definir nome e e-mail do perfil', cls: 'primary', fn: () => profileDialog(S.profile) });
-  if (/\[rejected\]|fetch first|non-fast-forward/i.test(d) && /push/i.test(e.cmd)) actions.push({ label: 'Fazer pull agora', cls: 'primary', fn: () => doPull() });
+  if (/\[rejected\]|fetch first|non-fast-forward/i.test(d) && /push/i.test(e.cmd)) {
+    if (S.state?.head.rewritten) {
+      // Você reescreveu commits já enviados (amend, rebase, squash): o remoto tem a versão antiga.
+      return toast('Push recusado: você reescreveu commits que já estavam no remoto (amend, rebase ou squash). Para enviar a versão nova, use force push.',
+        'warn', d, undefined, [{ label: 'Force push (com lease)', cls: 'primary', fn: () => doPush({ force: true }) }, { label: 'Pull mesmo assim', fn: () => doPull(undefined, true) }]);
+    }
+    actions.push({ label: 'Fazer pull agora', cls: 'primary', fn: () => doPull() });
+  }
   if (/no tracking information|has no upstream/i.test(d)) actions.push({ label: 'Publicar branch (push)', cls: 'primary', fn: () => doPush() });
   if (/could not read Username|terminal prompts disabled|Authentication failed|HTTP Basic: Access denied|Invalid username or password/i.test(d)) {
     const hint = S.state?.profileHint;
@@ -2184,7 +2191,11 @@ function updateCommitButton() {
   if (s.conflicted.length) { label = 'Resolva os conflitos primeiro'; enabled = false; hint = `${s.conflicted.length} arquivo(s) em conflito.`; }
   else if (op && op !== 'merge') { label = `Continue ${OP_NAMES[op] || op}`; enabled = true; mode = 'continue'; hint = 'Faça stage dos arquivos resolvidos e continue.'; }
   else if (op === 'merge') { label = 'Commit Merge'; enabled = !!summary; }
-  else if (amend) { label = 'Amend Previous Commit'; enabled = !!summary; }
+  else if (amend) {
+    label = 'Amend Previous Commit'; enabled = !!summary;
+    const hd = S.state.head;
+    if (hd.upstream && hd.ahead === 0 && hd.behind === 0) hint = 'Este commit já está no remoto: depois do amend vai ser preciso force push (não pull).';
+  }
   else if (!n) { label = 'Stage Changes to Commit'; enabled = false; hint = s.unstaged.length ? 'Use “Stage All Changes” ou o + de cada arquivo (ou trechos no diff).' : ''; }
   else { label = `Commit Changes to ${n} File${n > 1 ? 's' : ''}`; enabled = !!summary; hint = summary ? `${MOD}+Enter para commitar` : 'Escreva o commit summary.'; }
   btn.textContent = label; btn.disabled = !enabled; btn.dataset.mode = mode;
@@ -2196,10 +2207,15 @@ async function doCommit() {
   if (btn.dataset.mode === 'continue') return opAction('continue');
   const summary = $('#cb-summary').value.trim(), body = $('#cb-body').value.trimEnd();
   const amend = $('#cb-amend').checked;
-  if (amend && !await confirmDialog({ title: 'Emendar o último commit?', message: 'O último commit será substituído (novo SHA). Se ele já foi enviado ao remoto, você vai precisar de force push.', okText: 'Emendar' })) return;
+  const hd0 = S.state.head, pushed = amend && !!hd0.upstream && hd0.ahead === 0 && hd0.behind === 0;
+  if (pushed && !await confirmDialog({ title: 'Este commit já foi enviado', okText: 'Amend mesmo assim',
+    message: `O último commit de ${b(hd0.branch)} já está em ${b(hd0.upstream)}. O amend cria um commit novo no lugar dele, e depois vai ser preciso <b>force push</b> para o remoto ficar com a versão nova.<br><br><span class="muted">Não use pull depois do amend: ele juntaria as duas versões e daria conflito.</span>` })) return;
   if (!await identityCheck()) return;
   const message = body.trim() ? `${summary}\n\n${body}` : summary;
   const ok = await act(amend ? 'Emendando commit…' : 'Criando commit…', () => rpost('commit', { message, amend }), { success: amend ? 'Commit emendado.' : 'Commit criado.' });
+  if (ok && pushed && S.state.head.rewritten)
+    toast('Commit reescrito. O remoto ainda tem a versão antiga: faça force push para enviar a nova.', 'warn', '', 15000,
+      [{ label: 'Force push (com lease)', cls: 'primary', fn: () => doPush({ force: true }) }]);
   if (ok) {
     const d = draft(); d.summary = ''; d.body = ''; saveDraft(); S.amend = false; S.opPrefilled = null;
     if ($('#cb-summary')) { $('#cb-summary').value = ''; $('#cb-body').value = ''; $('#cb-amend').checked = false; updateCommitButton(); }
@@ -3078,10 +3094,21 @@ async function doFetch(remote) {
   if (ok) loadPrs(true);
 }
 
-async function doPull(mode = settings.pullMode) {
+async function doPull(mode = settings.pullMode, skipRewriteCheck = false) {
   const hd = S.state.head;
+  mode = mode || settings.pullMode;
   if (!hd.branch) return toast('HEAD destacado: faça checkout de um branch para dar pull.', 'warn');
   if (!hd.upstream) return toast(`O branch ${hd.branch} não tem upstream. Use Push para publicá-lo ou defina o upstream (botão direito no branch).`, 'warn');
+  if (hd.rewritten && !skipRewriteCheck) {
+    const m = openModal({ title: 'Seu branch foi reescrito', width: 540, content: h('div', { class: 'confirm-msg', html:
+      `Você reescreveu commits de ${b(hd.branch)} que já estavam em ${b(hd.upstream)} (amend, rebase ou squash). ` +
+      `O remoto ainda tem a versão antiga.<br><br>Um <b>pull</b> juntaria as duas versões dos mesmos commits e provavelmente daria <b>conflito</b>. ` +
+      `Para o remoto ficar com a versão nova, use <b>force push</b>.` }),
+      buttons: [{ label: 'Cancelar', value: null, cls: 'ghost' }, { label: 'Pull mesmo assim', value: 'pull' }, { label: 'Force push (com lease)', value: 'push', cls: 'primary' }] });
+    const v = await m.done;
+    if (v === 'push') return doPush({ force: true });
+    if (v !== 'pull') return;
+  }
   await act('Pull…', () => rpost('pull', { mode }), { btn: $('#tb-pull'), success: r => (/Already up.to.date/i.test(r.output) ? 'Já está atualizado.' : 'Pull concluído.') });
 }
 
