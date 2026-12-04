@@ -628,6 +628,9 @@ try:
     check('checkout de branch aberto em outra worktree dá mensagem clara', P('checkout', repo=E, ref='wt-feature'),
           lambda r: 'outra worktree' in r['error'], expect_ok=False)
     check('pasta existente com arquivos é recusada', P('worktree-add', repo=E, path=W, branch='x', new=True), expect_ok=False)
+    wr(os.path.join(W, 'um-arquivo'), 'x')
+    check('caminho que é um arquivo dá mensagem clara', P('worktree-add', repo=E, path=os.path.join(W, 'um-arquivo'), branch='x', new=True),
+          lambda r: 'arquivo' in r['error'], expect_ok=False)
     check('a worktree principal não pode ser removida', P('worktree-remove', repo=E, path=E), expect_ok=False)
     check('a worktree aberta vê a outra como "current"', G('state', repo=wt1),
           lambda r: [w['current'] for w in r['worktrees']] == [False, True])

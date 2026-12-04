@@ -1560,8 +1560,8 @@ async function removeWorktree(w) {
     buttons: [{ label: 'Cancelar', value: false, cls: 'ghost' }, { label: 'Remover', value: true, cls: 'danger' }] });
   if (!await m.done) return;
   const tab = S.tabs.find(t => t.path === w.path);
-  await act('Removendo worktree…', () => rpost('worktree-remove', { path: w.path, force: cb.checked }), { success: `Worktree ${name} removida.` });
-  if (tab) closeTab(tab.path);
+  const ok = await act('Removendo worktree…', () => rpost('worktree-remove', { path: w.path, force: cb.checked }), { success: `Worktree ${name} removida.` });
+  if (ok && tab) closeTab(tab.path);
 }
 
 async function worktreeDialog(branch) {
@@ -1573,8 +1573,8 @@ async function worktreeDialog(branch) {
   const pick = branch && free.includes(branch) ? branch : start ? '__new__' : (free[0] || '__new__');
   const parent = S.repo.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '');
   const repoName = S.repo.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
-  const slug = s => s.replace(/^[^/]+\//, '').replace(/[^A-Za-z0-9._-]+/g, '-');
-  const v = await promptDialog({ title: 'Nova worktree', okText: 'Criar worktree', width: 560,
+  const slug = s => s.replace(/[^A-Za-z0-9._-]+/g, '-');
+  const dlg = promptDialog({ title: 'Nova worktree', okText: 'Criar worktree', width: 560,
     message: 'Uma worktree é outra pasta com outro branch do mesmo repositório aberto ao mesmo tempo: dá para trabalhar em dois branches sem stash nem checkout.',
     fields: [
       { name: 'branch', label: 'Branch', type: 'select', value: pick, options: [...free.map(n => ({ value: n, label: n })),
@@ -1585,6 +1585,20 @@ async function worktreeDialog(branch) {
       { name: 'open', label: 'Abrir numa aba depois de criar', type: 'checkbox', value: true },
     ],
   });
+  // O nome sugerido da pasta acompanha o branch escolhido (enquanto você não editar a pasta).
+  setTimeout(() => {
+    const box = modals[modals.length - 1]?.box; if (!box) return;
+    const sel = box.querySelector('select'), [nameIn, pathIn] = box.querySelectorAll('input[type=text]');
+    let edited = false;
+    pathIn.addEventListener('input', () => { edited = true; });
+    const sync = () => {
+      if (edited) return;
+      const b2 = sel.value === '__new__' ? (nameIn.value.trim() || 'nova') : sel.value.replace(/^r:/, '');
+      pathIn.value = `${parent}/${repoName}-${slug(b2)}`;
+    };
+    sel.addEventListener('change', sync); nameIn.addEventListener('input', sync);
+  }, 0);
+  const v = await dlg;
   if (!v) return;
   let body;
   if (v.branch === '__new__') {

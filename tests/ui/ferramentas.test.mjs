@@ -49,7 +49,11 @@ t.check('seção Worktrees com a principal', /Worktrees[\s\S]*projeto[\s\S]*prin
 await click(`$('[data-act="add-worktree"]')`, { wait: 400 });
 t.check('janela de nova worktree', /Nova worktree/.test(await ev(`$('.modal')?.innerText || ''`)));
 const wtPath = join(W, 'projeto-feature-login');
-await ev(`(() => { const s = $('.modal select'); s.value = 'feature/login'; s.dispatchEvent(new Event('change')); $$('.modal input[type=text]')[1].value = ${JSON.stringify(wtPath)}; $('.modal input[type=checkbox]').checked = false; })()`);
+await ev(`(() => { const s = $('.modal select'); s.value = '__new__'; s.dispatchEvent(new Event('change')); })()`);
+t.check('pasta sugerida acompanha o branch escolhido', (await ev(`$$('.modal input[type=text]')[1].value`)).endsWith('/projeto-nova'));
+await ev(`(() => { const s = $('.modal select'); s.value = 'feature/login'; s.dispatchEvent(new Event('change')); })()`);
+t.check('…e muda ao trocar de branch', (await ev(`$$('.modal input[type=text]')[1].value`)).endsWith('/projeto-feature-login'));
+await ev(`(() => { $$('.modal input[type=text]')[1].value = ${JSON.stringify(wtPath)}; $('.modal input[type=checkbox]').checked = false; })()`);
 await click(`$$('.modal .btn').find(b => /Criar worktree/.test(b.textContent))`, { wait: 1500 }); await p.settle();
 t.check('worktree criada no disco com o branch', existsSync(join(wtPath, 'login.txt')));
 t.check('barra lateral mostra a nova worktree com o branch', /projeto-feature-login\s*feature\/login/.test(await ev(`$('#side-list').innerText`)));
@@ -57,9 +61,17 @@ await p.shot('worktrees');
 await click(`$$('#side-list .wt-item').find(x => x.dataset.path.endsWith('projeto-feature-login'))`, { count: 2, wait: 1500 }); await p.settle();
 t.check('duplo clique abre a worktree numa aba', (await ev('S.repo')).endsWith('projeto-feature-login') && (await ev('S.tabs.length')) === 2);
 await ev(`activateTab(S.tabs[0].path)`); await sleep(800); await p.settle();
-await click(`$$('#side-list .wt-item').find(x => x.dataset.path.endsWith('projeto-feature-login'))`, { button: 'right', wait: 200 });
-await click(`$$('#menu-layer .menu-item').find(b => /Remover worktree/.test(b.textContent))`, { wait: 400 });
-await click(`$$('.modal .btn').find(b => b.textContent === 'Remover')`, { wait: 1500 }); await p.settle();
+writeFileSync(join(wtPath, 'login.txt'), 'alteração não commitada\n');
+const dropWorktree = async force => {
+  await click(`$$('#side-list .wt-item').find(x => x.dataset.path.endsWith('projeto-feature-login'))`, { button: 'right', wait: 200 });
+  await click(`$$('#menu-layer .menu-item').find(b => /Remover worktree/.test(b.textContent))`, { wait: 400 });
+  if (force) await ev(`$('.modal input[type=checkbox]').checked = true`);
+  await click(`$$('.modal .btn').find(b => b.textContent === 'Remover')`, { wait: 1500 }); await p.settle();
+};
+await dropWorktree(false);
+t.check('com alterações, remover sem "forçar" falha e não fecha a aba', existsSync(wtPath) && (await ev('S.tabs.length')) === 2);
+p.errors.splice(0, p.errors.length, ...p.errors.filter(e => !/use --force to delete/.test(e)));  // erro esperado acima
+await dropWorktree(true);
 t.check('remover apaga a pasta e fecha a aba dela', !existsSync(wtPath) && (await ev('S.tabs.length')) === 1);
 t.check('branch continua no repositório', (await ev(`S.state.branches.some(b => b.name === 'feature/login')`)) === true);
 

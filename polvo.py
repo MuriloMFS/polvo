@@ -1242,8 +1242,8 @@ def api_worktree_add(p):
     path = os.path.realpath(os.path.expanduser((p.get('path') or '').strip()))
     if not p.get('path') or not os.path.isabs(path):
         raise GitError('Informe a pasta da worktree.')
-    if os.path.exists(path) and os.listdir(path):
-        raise GitError('Essa pasta já existe e não está vazia.')
+    if os.path.exists(path) and (not os.path.isdir(path) or os.listdir(path)):
+        raise GitError('Essa pasta já existe e não está vazia.' if os.path.isdir(path) else 'Já existe um arquivo com esse nome.')
     branch = rev_arg(p.get('branch'), 'nome de branch')
     if p.get('new'):
         start = rev_arg(p.get('start') or 'HEAD')
@@ -1277,6 +1277,7 @@ def api_worktree_prune(p):
 EDITORS = [
     ('vscode', 'VS Code', ['code'], ['Visual Studio Code'], 'goto'),
     ('cursor', 'Cursor', ['cursor'], ['Cursor'], 'goto'),
+    ('antigravity', 'Antigravity', ['antigravity-ide', 'antigravity'], ['Antigravity IDE', 'Antigravity'], 'goto'),
     ('windsurf', 'Windsurf', ['windsurf'], ['Windsurf'], 'goto'),
     ('vscodium', 'VSCodium', ['codium'], ['VSCodium'], 'goto'),
     ('zed', 'Zed', ['zed', 'zeditor'], ['Zed'], 'colon'),
@@ -1289,6 +1290,7 @@ EDITORS = [
 ]
 # CLIs que vêm dentro do app no macOS (funcionam mesmo sem "instalar o comando no PATH")
 MAC_CLI = {'vscode': 'Contents/Resources/app/bin/code', 'cursor': 'Contents/Resources/app/bin/cursor',
+           'antigravity': 'Contents/Resources/app/bin/antigravity-ide',
            'windsurf': 'Contents/Resources/app/bin/windsurf', 'vscodium': 'Contents/Resources/app/bin/codium'}
 
 
