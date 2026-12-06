@@ -354,6 +354,10 @@ a:hover { text-decoration: underline; }
 .mg-hl > div.mk { background: color-mix(in srgb, var(--err) 22%, transparent); }
 .mg-ta { background: transparent !important; color: transparent !important; caret-color: var(--tx-strong); resize: none; outline: none; box-shadow: none !important; }
 .mg-ta::selection { background: var(--sel-line); color: transparent; }
+/* editor de arquivo do Polvo */
+.ed-wrap { display: flex; flex-direction: column; height: min(68vh, 760px); }
+.ed-wrap .mg-ed { flex: 1; border: 1px solid var(--line-2); border-radius: 6px; overflow: hidden; }
+.ed-foot { display: flex; justify-content: space-between; padding-top: 8px; font-size: 12px; }
 .tabbar-gap { flex: 1; }
 #tab-prefs { margin: 0 8px; }
 .ic.flip { transform: scaleX(-1); }

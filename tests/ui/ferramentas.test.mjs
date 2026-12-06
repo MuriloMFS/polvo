@@ -75,4 +75,41 @@ await dropWorktree(true);
 t.check('remover apaga a pasta e fecha a aba dela', !existsSync(wtPath) && (await ev('S.tabs.length')) === 1);
 t.check('branch continua no repositório', (await ev(`S.state.branches.some(b => b.name === 'feature/login')`)) === true);
 
+// ---- menu do arquivo (como o do GitKraken)
+const clearToasts = () => ev(`$$('#toasts .toast').forEach(x => x.remove())`);  // os avisos ficam por cima do menu
+await clearToasts();
+const original = readFileSync(join(REPO, 'a.txt'), 'utf8');
+writeFileSync(join(REPO, 'a.txt'), original + 'preparado\n');
+await ev(`(async () => { await rpost('stage-all'); await refresh(); selectCommit('WIP'); })()`); await sleep(700);
+const stagedRow = `$$('#detail .frow').find(r => r.dataset.path === 'a.txt' && r.dataset.kind === 'staged')`;
+await click(stagedRow, { button: 'right', wait: 250 });
+const menuText = await ev(`$('#menu-layer').innerText`);
+t.check('arquivo preparado (staged) tem "Descartar alterações" no menu', /Descartar alterações \(voltar ao último commit\)/.test(menuText), menuText);
+t.check('menu tem histórico, editor externo, Finder, copiar, patch, editar e excluir',
+  ['Histórico do arquivo', 'Abrir no editor externo', 'Abrir no programa padrão', 'Copiar caminho completo', 'Copiar patch', 'Salvar patch', 'Editar arquivo', 'Excluir arquivo'].every(x => menuText.includes(x)), menuText);
+await p.shot('menu-arquivo');
+await click(`$$('#menu-layer .menu-item').find(b => /Descartar alterações/.test(b.textContent))`, { wait: 400 });
+await click(`$$('.modal .btn').find(b => b.textContent === 'Descartar')`, { wait: 1200 }); await p.settle();
+t.check('descartar no stage volta o arquivo ao último commit', readFileSync(join(REPO, 'a.txt'), 'utf8') === original && (await ev('S.state.status.staged.length')) === 0);
+
+// editar dentro do Polvo
+await clearToasts();
+writeFileSync(join(REPO, 'a.txt'), original + 'mudança\n');
+await ev(`(async () => { await refresh(); selectCommit('WIP'); })()`); await sleep(700);
+await click(`$$('#detail .frow').find(r => r.dataset.path === 'a.txt')`, { button: 'right', wait: 250 });
+await click(`$$('#menu-layer .menu-item').find(b => b.textContent.trim() === 'Editar arquivo')`, { wait: 600 });
+t.check('"Editar arquivo" abre o editor com o conteúdo', (await ev(`$('.modal .mg-ta')?.value`)) === original + 'mudança\n');
+await ev(`(() => { const ta = $('.modal .mg-ta'); ta.focus(); ta.selectionStart = ta.selectionEnd = ta.value.length; })()`);
+await p.type('editado no Polvo\n');
+await p.key('s', 'KeyS', 4); await sleep(900);
+t.check(`${'⌘'}S salva o arquivo`, readFileSync(join(REPO, 'a.txt'), 'utf8') === original + 'mudança\neditado no Polvo\n');
+await ev(`modals[modals.length - 1].close(null)`); await sleep(300);
+
+// excluir arquivo
+await clearToasts();
+await click(`$$('#detail .frow').find(r => r.dataset.path === 'a.txt')`, { button: 'right', wait: 250 });
+await click(`$$('#menu-layer .menu-item').find(b => /Excluir arquivo/.test(b.textContent))`, { wait: 400 });
+await click(`$$('.modal .btn').find(b => b.textContent === 'Excluir')`, { wait: 1200 }); await p.settle();
+t.check('"Excluir arquivo" apaga do disco e aparece como exclusão', !existsSync(join(REPO, 'a.txt')) && (await ev(`S.state.status.unstaged.find(f => f.path === 'a.txt')?.status`)) === 'D');
+
 t.finish(p);

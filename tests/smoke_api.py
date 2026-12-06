@@ -675,6 +675,36 @@ try:
     check('limpa worktrees que sumiram (prune)', P('worktree-prune', repo=E))
     sh(E, 'branch', '-q', '-D', 'wt-feature')
 
+    # ------------------------------------------------------------ menu do arquivo (descartar no stage, editar, excluir, patch)
+    wr(f'{E}/x.txt', 'x mudado\n')
+    P('stage-all', repo=E)
+    wr(f'{E}/x.txt', 'x mudado de novo\n')       # preparado + não preparado no mesmo arquivo
+    check('descartar arquivo preparado volta ao último commit (stage e disco)', P('discard', repo=E, staged=['x.txt']),
+          lambda r: open(f'{E}/x.txt').read() == sh(E, 'show', 'HEAD:x.txt') and not sh(E, 'status', '--porcelain', '--', 'x.txt').strip())
+    wr(f'{E}/novo-preparado.txt', 'n\n')
+    sh(E, 'add', 'novo-preparado.txt')
+    check('descartar arquivo novo preparado tira do stage e apaga', P('discard', repo=E, staged=['novo-preparado.txt']),
+          lambda r: not os.path.exists(f'{E}/novo-preparado.txt') and not sh(E, 'status', '--porcelain').strip())
+    check('lê o arquivo para o editor do Polvo', G('read-file', repo=E, path='x.txt'), lambda r: r['editable'] and r['content'] == open(f'{E}/x.txt').read())
+    check('editor: arquivo fora do repositório é recusado', G('read-file', repo=E, path='../fora.txt'), expect_ok=False)
+    check('salva o arquivo editado', P('write-file', repo=E, path='x.txt', content='editado no Polvo\n'),
+          lambda r: open(f'{E}/x.txt').read() == 'editado no Polvo\n')
+    check('patch das alterações do arquivo', G('file-patch', repo=E, path='x.txt', kind='unstaged'),
+          lambda r: r['patch'].startswith('diff --git a/x.txt b/x.txt') and '+editado no Polvo' in r['patch'])
+    check('salva o patch (sem sobrescrever)', P('save-patch', repo=E, path='x.txt', kind='unstaged'),
+          lambda r: r['file'].endswith('x.txt.patch') and '+editado no Polvo' in open(r['file']).read()
+          and P('save-patch', repo=E, path='x.txt', kind='unstaged')[1]['file'].endswith('x.txt-2.patch'))
+    check('patch de um arquivo num commit', G('file-patch', repo=E, path='y.txt', sha=head(E)), lambda r: '+y' in r['patch'] or 'y.txt' in r['patch'])
+    sh(E, 'checkout', '-q', '--', 'x.txt')
+    check('arquivo sem alterações não vira patch', G('file-patch', repo=E, path='x.txt', kind='unstaged'), expect_ok=False)
+    check('excluir arquivo do disco vira uma exclusão nas alterações', P('delete-file', repo=E, path='y.txt'),
+          lambda r: not os.path.exists(f'{E}/y.txt') and sh(E, 'status', '--porcelain', '--', 'y.txt').startswith(' D'))
+    sh(E, 'checkout', '-q', '--', 'y.txt')
+    first_e = sh(E, 'rev-list', '--max-parents=0', 'HEAD').strip()
+    check('restaura um arquivo para a versão de um commit', P('restore-file', repo=E, sha=first_e, path='x.txt'),
+          lambda r: open(f'{E}/x.txt').read() == sh(E, 'show', f'{first_e}:x.txt'))
+    sh(E, 'reset', '-q', '--hard')
+
     # ------------------------------------------------------------ abrir no editor (comando próprio)
     fake_ed = os.path.join(W, 'editor.sh')
     ed_out = os.path.join(W, 'editor.out')

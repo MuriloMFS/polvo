@@ -2230,11 +2230,18 @@ async function fileAction(a, kind, path) {
   if (a === 'unstage') return unstageFiles([path]);
   if (a === 'resolved') return resolveConflict(path, 'resolved');
   if (a === 'discard') {
-    const untracked = kind === 'untracked';
-    const ok = await confirmDialog({ title: untracked ? 'Excluir arquivo?' : 'Descartar alterações?', danger: true, okText: untracked ? 'Excluir' : 'Descartar',
-      message: untracked ? `O arquivo novo ${b(path)} será <b>apagado do disco</b>. Não dá para desfazer.` : `As alterações não preparadas em ${b(path)} serão perdidas. Não dá para desfazer.` });
+    const untracked = kind === 'untracked', staged = kind === 'staged';
+    const f = staged ? S.state.status.staged.find(x => x.path === path) : null;
+    const isNew = staged && f?.status === 'A';
+    const msg = untracked ? `O arquivo novo ${b(path)} será <b>apagado do disco</b>.`
+      : isNew ? `O arquivo novo ${b(path)} sai do stage e é <b>apagado do disco</b>.`
+      : staged ? `Todas as alterações em ${b(path)} — <b>preparadas e não preparadas</b> — serão perdidas: o arquivo volta para a versão do último commit.`
+      : `As alterações não preparadas em ${b(path)} serão perdidas.`;
+    const ok = await confirmDialog({ title: untracked || isNew ? 'Excluir arquivo?' : 'Descartar alterações?', danger: true, okText: untracked || isNew ? 'Excluir' : 'Descartar',
+      message: msg + ' Não dá para desfazer.' });
     if (!ok) return;
-    return act('Descartando…', () => rpost('discard', untracked ? { untracked: [path] } : { paths: [path] }));
+    const body = untracked ? { untracked: [path] } : staged ? { staged: [path, ...(f?.oldPath ? [f.oldPath] : [])] } : { paths: [path] };
+    return act('Descartando…', () => rpost('discard', body), { success: `Alterações descartadas: ${path}` });
   }
 }
 
@@ -2278,20 +2285,99 @@ function initDetail() {
 
 function fileMenu(x, y, ds) {
   const { kind, path, sha } = ds;
-  const items = [{ header: path }, { label: 'Ver diff', icon: 'file', action: () => openDiff(kind ? { mode: 'wip', kind, path, oldPath: ds.old, status: ds.status } : { mode: 'commit', sha, path, oldPath: ds.old, status: ds.status }) }];
-  if (kind === 'unstaged' || kind === 'untracked') items.push({ label: 'Preparar (stage)', icon: 'plus', action: () => stageFiles([path]) }, { label: kind === 'untracked' ? 'Excluir arquivo…' : 'Descartar alterações…', icon: 'trash', danger: true, action: () => fileAction('discard', kind, path) });
-  if (kind === 'staged') items.push({ label: 'Remover do stage', icon: 'minus', action: () => unstageFiles([path]) });
-  if (kind === 'conflicted') items.push({ label: 'Usar versão HEAD (ours)', action: () => resolveConflict(path, 'ours') }, { label: 'Usar versão incoming (theirs)', action: () => resolveConflict(path, 'theirs') }, { label: 'Marcar como resolvido', icon: 'check', action: () => resolveConflict(path, 'resolved') });
-  if (kind === 'untracked') items.push('-', ...ignoreItems(path));
+  const deleted = ds.status === 'D', onDisk = !deleted;
+  const commitFile = !kind;
+  const conf = S.state?.opInfo || {};
+  const items = [{ header: path }];
+  // ações do git
+  if (kind === 'conflicted') {
+    items.push({ label: 'Abrir no editor de conflitos', icon: 'git-commit', action: () => openDiff({ mode: 'wip', kind, path, oldPath: ds.old, status: ds.status }) },
+      { label: `Usar a versão atual (HEAD${conf.headName ? ' · ' + conf.headName : ''})`, action: () => resolveConflict(path, 'ours') },
+      { label: 'Usar a versão que está chegando (incoming)', action: () => resolveConflict(path, 'theirs') },
+      { label: 'Marcar como resolvido', icon: 'check', action: () => resolveConflict(path, 'resolved') });
+  } else {
+    items.push({ label: 'Ver diff', icon: 'file', action: () => openDiff(kind ? { mode: 'wip', kind, path, oldPath: ds.old, status: ds.status } : { mode: 'commit', sha, path, oldPath: ds.old, status: ds.status }) });
+  }
+  if (kind === 'unstaged' || kind === 'untracked') items.push({ label: 'Stage file', icon: 'plus', action: () => stageFiles([path]) });
+  if (kind === 'staged') items.push({ label: 'Unstage file', icon: 'minus', action: () => unstageFiles([path]) });
+  if (kind === 'unstaged' || kind === 'staged' || kind === 'untracked') {
+    const isNew = kind === 'untracked' || (kind === 'staged' && ds.status === 'A');
+    items.push({ label: isNew ? 'Descartar (excluir o arquivo novo)…' : kind === 'staged' ? 'Descartar alterações (voltar ao último commit)…' : 'Descartar alterações…',
+      icon: 'trash', danger: true, action: () => fileAction('discard', kind, path) });
+  }
+  if (commitFile && sha) items.push({ label: 'Restaurar o arquivo para esta versão…', icon: 'reset', action: () => restoreFileFrom(sha, path) });
+  if (kind) items.push('-', ...ignoreItems(path));
+  // histórico
   items.push('-');
   if (kind !== 'untracked') items.push({ label: 'Histórico do arquivo', icon: 'history', action: () => fileHistory(path) });
-  if (kind !== 'untracked' && kind !== 'conflicted' && ds.status !== 'D')
+  if (kind !== 'untracked' && kind !== 'conflicted' && !deleted)
     items.push({ label: 'Blame — quem alterou cada linha', icon: 'blame', action: () => openBlame(path, kind ? '' : sha) });
-  if (ds.status !== 'D') items.push({ label: 'Abrir no editor', icon: 'edit', action: () => openInEditor({ path }) });
-  items.push({ label: 'Abrir arquivo', icon: 'external', action: () => rpost('reveal', { path, open: true }).catch(toastError) },
-    { label: 'Mostrar na pasta', icon: 'folder', action: () => rpost('reveal', { path }).catch(toastError) },
-    { label: 'Copiar caminho', icon: 'copy', action: () => copy(path) });
+  // abrir
+  items.push('-');
+  if (onDisk) items.push({ label: 'Abrir no editor externo', icon: 'edit', action: () => openInEditor({ path }) },
+    { label: 'Abrir no programa padrão', icon: 'external', action: () => rpost('reveal', { path, open: true }).catch(toastError) });
+  items.push({ label: IS_MAC ? 'Mostrar no Finder' : 'Mostrar na pasta', icon: 'folder', action: () => rpost('reveal', { path }).catch(toastError) });
+  // copiar / patch
+  items.push('-', { label: 'Copiar caminho', icon: 'copy', action: () => copy(path, 'Caminho copiado') },
+    { label: 'Copiar caminho completo', icon: 'copy', action: () => copy(`${S.repo.replace(/[\\/]+$/, '')}/${path}`, 'Caminho completo copiado') });
+  if (kind !== 'conflicted') {
+    const pp = { path, kind, sha, oldPath: ds.old };
+    items.push({ label: 'Copiar patch das alterações', icon: 'copy', action: () => rget('file-patch', pp).then(r => copy(r.patch, 'Patch copiado')).catch(toastError) },
+      { label: 'Salvar patch das alterações (Downloads)', icon: 'download', action: () => rpost('save-patch', { ...pp, reveal: true }).then(r => toast(`Patch salvo em ${r.file}`, 'ok')).catch(toastError) });
+  }
+  // editar / excluir
+  if (kind && onDisk) items.push('-', { label: 'Editar arquivo', icon: 'pencil', action: () => editFileDialog(path) },
+    { label: 'Excluir arquivo…', icon: 'trash', danger: true, action: () => deleteFileFromDisk(path, kind) });
   showMenu(x, y, items);
+}
+
+async function restoreFileFrom(sha, path) {
+  if (!await confirmDialog({ title: 'Restaurar o arquivo?', okText: 'Restaurar', danger: true,
+    message: `${b(path)} volta a ficar como no commit ${b(sha.slice(0, 7))} (no stage e no disco). As alterações atuais dele, se houver, serão perdidas.` })) return;
+  await act('Restaurando…', () => rpost('restore-file', { sha, path }), { success: `${path} restaurado de ${sha.slice(0, 7)}.` });
+}
+
+async function deleteFileFromDisk(path, kind) {
+  if (kind === 'untracked') return fileAction('discard', kind, path);
+  if (!await confirmDialog({ title: 'Excluir o arquivo?', okText: 'Excluir', danger: true,
+    message: `${b(path)} será apagado do disco. A exclusão aparece nas alterações: dá para commitar ou descartar (o que traz o arquivo de volta).` })) return;
+  await act('Excluindo…', () => rpost('delete-file', { path }), { success: `${path} excluído.` });
+}
+
+// Editor do próprio Polvo (como o "Edit file" do GitKraken): colorido, Ctrl/⌘+S salva.
+async function editFileDialog(path) {
+  let r;
+  try { r = await rget('read-file', { path }); } catch (e) { return toastError(e); }
+  if (!r.editable) return toast(`${path}: ${r.reason} Use “Abrir no editor externo”.`, 'warn');
+  const lang = sxLang(path), original = r.content;
+  const ta = h('textarea', { class: 'mg-ta', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', wrap: 'off' });
+  const pre = h('pre', { class: 'mg-hl', 'aria-hidden': 'true' });
+  const status = h('span', { class: 'ed-status muted' });
+  ta.value = original;
+  const paint = () => {
+    const ls = ta.value.split('\n'), hl = sxLines(ls.map(l => l.replace(/\r$/, '')), lang) || ls.map(l => esc(l));
+    pre.innerHTML = ls.map((_, i) => `<div>${hl[i] || ' '}</div>`).join('');
+    pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft;
+    status.textContent = ta.value === original ? 'sem alterações' : 'alterado';
+  };
+  let raf = 0;
+  ta.addEventListener('input', () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; paint(); }); });
+  ta.addEventListener('scroll', () => { pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft; });
+  const save = async close => {
+    try { await rpost('write-file', { path, content: ta.value }); } catch (e) { return toastError(e); }
+    toast(`${path} salvo.`, 'ok', '', 2500);
+    if (close) m.close(true);
+    await refresh({ forceDiff: true });
+  };
+  ta.addEventListener('keydown', e => {
+    if (e.key === 'Tab') { e.preventDefault(); document.execCommand('insertText', false, '    '); }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(false); }
+  });
+  const m = openModal({ title: `Editar ${path}`, width: Math.min(1100, innerWidth - 60),
+    content: h('div', { class: 'ed-wrap' }, h('div', { class: 'mg-ed' }, pre, ta), h('div', { class: 'ed-foot' }, status, h('span', { class: 'muted' }, `${MOD}+S salva`))),
+    buttons: [{ label: 'Cancelar', value: null, cls: 'ghost' }, { label: 'Salvar', cls: 'primary', onClick: () => save(true) }] });
+  paint();
+  setTimeout(() => ta.focus(), 30);
 }
 
 const KIND_LABEL = { unstaged: 'não preparado', staged: 'preparado', untracked: 'arquivo novo', conflicted: 'em conflito' };

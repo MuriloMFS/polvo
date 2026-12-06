@@ -1162,6 +1162,100 @@ def api_files(p):
     return {'files': files[:FILES_MAX], 'truncated': len(files) > FILES_MAX}
 
 
+@route('GET', 'read-file')
+def api_read_file(p):
+    """Conteúdo atual de um arquivo do repositório (para o editor do Polvo)."""
+    R = repo_path(p)
+    full = safe_join(R, p.get('path'))
+    if not os.path.isfile(full):
+        raise GitError('Arquivo não encontrado.', status=404)
+    with open(full, 'rb') as fh:
+        data = fh.read(MAX_TEXT + 1)
+    if len(data) > MAX_TEXT:
+        return {'editable': False, 'reason': 'Arquivo grande demais para editar aqui.'}
+    if b'\0' in data:
+        return {'editable': False, 'reason': 'Arquivo binário.'}
+    try:
+        return {'editable': True, 'content': data.decode('utf-8')}
+    except UnicodeDecodeError:
+        return {'editable': False, 'reason': 'O arquivo não está em UTF-8.'}
+
+
+@route('POST', 'delete-file')
+def api_delete_file(p):
+    """Apaga um arquivo do disco (vira uma exclusão nas alterações, que dá para commitar ou descartar)."""
+    R = repo_path(p)
+    full = safe_join(R, p.get('path'))
+    if not (os.path.isfile(full) or os.path.islink(full)):
+        raise GitError('Arquivo não encontrado.')
+    os.remove(full)
+    note_activity(R, f'(polvo) arquivo apagado: {p.get("path")}')
+    return {'ok': True}
+
+
+def _file_patch(R, p):
+    path = path_arg(p.get('path'))
+    kind, sha = p.get('kind'), p.get('sha')
+    opts = DIFF_OPTS + ['--binary']
+    if sha:
+        sha = rev_arg(sha)
+        parents = git(R, 'rev-list', '--parents', '-n1', sha, '--').split()[1:]
+        old = [path_arg(p['oldPath'])] if p.get('oldPath') else []
+        if parents:
+            return git(R, 'diff', *opts, '-M', parents[0], sha, '--', *old, path)
+        return git(R, 'show', '--format=', *opts, sha, '--', path)
+    if kind == 'staged':
+        return git(R, 'diff', '--cached', '-M', *opts, '--', path)
+    if kind == 'untracked':
+        return run_git(R, ['diff', '--no-index', *opts, '--', '/dev/null', path], check=False)[1]
+    return git(R, 'diff', *opts, '--', path)
+
+
+@route('GET', 'file-patch')
+def api_file_patch(p):
+    """Patch (git diff) das alterações de um arquivo: no WIP (kind) ou num commit (sha)."""
+    R = repo_path(p)
+    patch = _file_patch(R, p)
+    if not patch.strip():
+        raise GitError('Esse arquivo não tem alterações para virar patch.')
+    return {'patch': patch}
+
+
+@route('POST', 'save-patch')
+def api_save_patch(p):
+    """Salva o patch de um arquivo em ~/Downloads (sem sobrescrever) e mostra na pasta."""
+    R = repo_path(p)
+    patch = _file_patch(R, p)
+    if not patch.strip():
+        raise GitError('Esse arquivo não tem alterações para virar patch.')
+    folder = os.path.expanduser('~/Downloads')
+    if not os.path.isdir(folder):
+        folder = os.path.expanduser('~')
+    base = re.sub(r'[^A-Za-z0-9._-]+', '-', os.path.basename(path_arg(p.get('path')))) or 'alteracoes'
+    dest = os.path.join(folder, base + '.patch')
+    n = 2
+    while os.path.exists(dest):
+        dest = os.path.join(folder, f'{base}-{n}.patch')
+        n += 1
+    with open(dest, 'w', encoding='utf-8', newline='') as fh:
+        fh.write(patch)
+    if p.get('reveal'):
+        try:
+            open_path(dest, reveal=True)
+        except GitError:
+            pass
+    return {'ok': True, 'file': dest}
+
+
+@route('POST', 'restore-file')
+def api_restore_file(p):
+    """Volta um arquivo (no stage e no disco) para a versão de um commit."""
+    R = repo_path(p)
+    sha, path = rev_arg(p.get('sha')), path_arg(p.get('path'))
+    with tracked(R, f'Restaurar {path} de {sha[:7]}'):
+        return mutate(R, 'restore', f'--source={sha}', '--staged', '--worktree', '--', path)
+
+
 @route('POST', 'write-file')
 def api_write_file(p):
     R = repo_path(p)
@@ -1173,7 +1267,7 @@ def api_write_file(p):
     with repo_lock(R):
         with open(full, 'w', encoding='utf-8', newline='') as fh:
             fh.write(content)
-    note_activity(R, f'(polvo) conflito editado em {path}')
+    note_activity(R, f'(polvo) arquivo editado: {path}')
     return {'ok': True}
 
 
@@ -2319,11 +2413,25 @@ def api_discard(p):
     R = repo_path(p)
     tracked = [path_arg(x) for x in p.get('paths') or []]
     untracked = [path_arg(x) for x in p.get('untracked') or []]
+    staged = [path_arg(x) for x in p.get('staged') or []]
     res = {'ok': True}
     if tracked:
         res = mutate(R, 'restore', '--worktree', '--', *tracked)
     if untracked:
         res = mutate(R, 'clean', '-f', '-q', '--', *untracked)
+    if staged:
+        # Preparados: o que existe no HEAD volta para a versão do HEAD (stage e disco); o que é novo sai do stage e do disco.
+        has_head = head_valid(R)
+        in_head = [x for x in staged if has_head and run_git(R, ['cat-file', '-e', f'HEAD:{x}'], check=False)[0] == 0]
+        new = [x for x in staged if x not in in_head]
+        if in_head:
+            res = mutate(R, 'restore', '--source=HEAD', '--staged', '--worktree', '--', *in_head)
+        if new:
+            res = mutate(R, 'rm', '-f', '-q', '--cached', '--ignore-unmatch', '--', *new)
+            for x in new:
+                full = safe_join(R, x)
+                if os.path.isfile(full) or os.path.islink(full):
+                    os.remove(full)
     return res
 
 
